@@ -2,6 +2,7 @@
 
 #include "Packet.h"
 #include "IpAddress.h"
+#include "TcpLayer.h"
 #include "PointerVector.h"
 #include <unordered_map>
 #include <chrono>
@@ -279,6 +280,8 @@ namespace pcpp
 		{}
 	};
 
+	extern std::chrono::time_point<std::chrono::high_resolution_clock> timespecToTimePoint(const timespec& in);
+
 	/**
 	 * @class TcpReassembly
 	 * A class containing the TCP reassembly logic. Please refer to the documentation at the top of TcpReassembly.h for
@@ -403,6 +406,7 @@ namespace pcpp
 		typedef void (*OnTcpConnectionEnd)(const ConnectionData& connectionData, ConnectionEndReason reason,
 		                                   void* userCookie);
 
+
 		/**
 		 * A c'tor for this class
 		 * @param[in] onMessageReadyCallback The callback to be invoked when new data arrives
@@ -419,6 +423,10 @@ namespace pcpp
 		                       OnTcpConnectionStart onConnectionStartCallback = nullptr,
 		                       OnTcpConnectionEnd onConnectionEndCallback = nullptr,
 		                       const TcpReassemblyConfiguration& config = TcpReassemblyConfiguration());
+
+
+		ReassemblyStatus reassembleLayer(TcpLayer* tcpLayer, const IPAddress& srcIP, const IPAddress& dstIP, uint32_t flowkey,
+										 std::chrono::time_point<std::chrono::high_resolution_clock> packetTimestamp);
 
 		/**
 		 * The most important method of this class which gets a packet from the user and processes it. If this packet

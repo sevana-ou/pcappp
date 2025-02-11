@@ -209,6 +209,66 @@ namespace pcpp
 		return pcpp::fnvHash(vec, 5);
 	}
 
+	uint32_t hash5Tuple(Packet* packet, TcpLayer* tcpLayer, bool const& directionUnique)
+	{
+		if (!packet->isPacketOfType(IPv4) && !packet->isPacketOfType(IPv6))
+			return 0;
+
+		if (packet->isPacketOfType(ICMP))
+			return 0;
+
+		ScalarBuffer<uint8_t> vec[5];
+
+		uint16_t portSrc = 0;
+		uint16_t portDst = 0;
+		int srcPosition = 0;
+
+		portSrc = tcpLayer->getTcpHeader()->portSrc;
+		portDst = tcpLayer->getTcpHeader()->portDst;
+
+		if (!directionUnique)
+		{
+			if (portDst < portSrc)
+				srcPosition = 1;
+		}
+
+		vec[0 + srcPosition].buffer = (uint8_t*)&portSrc;
+		vec[0 + srcPosition].len = 2;
+		vec[1 - srcPosition].buffer = (uint8_t*)&portDst;
+		vec[1 - srcPosition].len = 2;
+
+		IPv4Layer* ipv4Layer = packet->getLayerOfType<IPv4Layer>();
+		if (ipv4Layer != nullptr)
+		{
+			if (!directionUnique && portSrc == portDst &&
+				ipv4Layer->getIPv4Header()->ipDst < ipv4Layer->getIPv4Header()->ipSrc)
+				srcPosition = 1;
+
+			vec[2 + srcPosition].buffer = (uint8_t*)&ipv4Layer->getIPv4Header()->ipSrc;
+			vec[2 + srcPosition].len = 4;
+			vec[3 - srcPosition].buffer = (uint8_t*)&ipv4Layer->getIPv4Header()->ipDst;
+			vec[3 - srcPosition].len = 4;
+			vec[4].buffer = &(ipv4Layer->getIPv4Header()->protocol);
+			vec[4].len = 1;
+		}
+		else
+		{
+			IPv6Layer* ipv6Layer = packet->getLayerOfType<IPv6Layer>();
+			if (!directionUnique && portSrc == portDst &&
+				memcmp(ipv6Layer->getIPv6Header()->ipDst, ipv6Layer->getIPv6Header()->ipSrc, 16) < 0)
+				srcPosition = 1;
+
+			vec[2 + srcPosition].buffer = ipv6Layer->getIPv6Header()->ipSrc;
+			vec[2 + srcPosition].len = 16;
+			vec[3 - srcPosition].buffer = ipv6Layer->getIPv6Header()->ipDst;
+			vec[3 - srcPosition].len = 16;
+			vec[4].buffer = &(ipv6Layer->getIPv6Header()->nextHeader);
+			vec[4].len = 1;
+		}
+
+		return pcpp::fnvHash(vec, 5);
+	}
+
 	uint32_t hash2Tuple(Packet* packet)
 	{
 		if (!packet->isPacketOfType(IPv4) && !packet->isPacketOfType(IPv6))

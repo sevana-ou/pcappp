@@ -2,6 +2,7 @@
 
 #include "Packet.h"
 #include "IpAddress.h"
+#include "TcpLayer.h"
 
 /// @file
 
@@ -74,6 +75,7 @@ namespace pcpp
 	 * @return The hash value calculated for this packet or 0 if the packet doesn't contain 5-tuple
 	 */
 	uint32_t hash5Tuple(Packet* packet, bool const& directionUnique = false);
+	uint32_t hash5Tuple(Packet* packet, TcpLayer* layer, bool const& directionUnique = false);
 
 	/**
 	 * A method that is given a packet and calculates a hash value by the packet's 2-tuple (IP src + IP dst). Supports
