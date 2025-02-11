@@ -2,6 +2,7 @@
 
 #include "Packet.h"
 #include "IpAddress.h"
+#include "TcpLayer.h"
 #include "PointerVector.h"
 #include <unordered_map>
 #include <chrono>
@@ -241,9 +242,13 @@ namespace pcpp
 		{}
 	};
 
-	/// @class TcpReassembly
-	/// A class containing the TCP reassembly logic. Please refer to the documentation at the top of TcpReassembly.h for
-	/// understanding how to use this class
+	extern std::chrono::time_point<std::chrono::high_resolution_clock> timespecToTimePoint(const timespec& in);
+
+	/**
+	 * @class TcpReassembly
+	 * A class containing the TCP reassembly logic. Please refer to the documentation at the top of TcpReassembly.h for
+	 * understanding how to use this class
+	 */
 	class TcpReassembly
 	{
 	public:
@@ -336,27 +341,49 @@ namespace pcpp
 		using OnTcpConnectionEnd =
 		    std::function<void(const ConnectionData& connectionData, ConnectionEndReason reason, void* userCookie)>;
 
-		/// A c'tor for this class
-		/// @param[in] onMessageReadyCallback The callback to be invoked when new data arrives
-		/// @param[in] userCookie A pointer to an object provided by the user. This pointer will be returned when
-		/// invoking the various callbacks. This parameter is optional, default cookie is nullptr
-		/// @param[in] onConnectionStartCallback The callback to be invoked when a new connection is identified. This
-		/// parameter is optional
-		/// @param[in] onConnectionEndCallback The callback to be invoked when a new connection is terminated (either by
-		/// a FIN/RST packet or manually by the user). This parameter is optional
-		/// @param[in] config Optional parameter for defining special configuration parameters. If not set the default
-		/// parameters will be set
+		typedef void (*OnTcpConnectionStart)(const ConnectionData& connectionData, void* userCookie);
+
+		/**
+		 * @typedef OnTcpConnectionEnd
+		 * A callback invoked when a TCP connection is terminated, either by a FIN or RST packet or manually by the user
+		 * @param[in] connectionData Connection information
+		 * @param[in] reason The reason for connection termination: FIN/RST packet or manually by the user
+		 * @param[in] userCookie A pointer to the cookie provided by the user in TcpReassembly c'tor (or nullptr if no
+		 * cookie provided)
+		 */
+		typedef void (*OnTcpConnectionEnd)(const ConnectionData& connectionData, ConnectionEndReason reason,
+		                                   void* userCookie);
+
+
+		/**
+		 * A c'tor for this class
+		 * @param[in] onMessageReadyCallback The callback to be invoked when new data arrives
+		 * @param[in] userCookie A pointer to an object provided by the user. This pointer will be returned when
+		 * invoking the various callbacks. This parameter is optional, default cookie is nullptr
+		 * @param[in] onConnectionStartCallback The callback to be invoked when a new connection is identified. This
+		 * parameter is optional
+		 * @param[in] onConnectionEndCallback The callback to be invoked when a new connection is terminated (either by
+		 * a FIN/RST packet or manually by the user). This parameter is optional
+		 * @param[in] config Optional parameter for defining special configuration parameters. If not set the default
+		 * parameters will be set
+		 */
 		explicit TcpReassembly(OnTcpMessageReady onMessageReadyCallback, void* userCookie = nullptr,
 		                       OnTcpConnectionStart onConnectionStartCallback = nullptr,
 		                       OnTcpConnectionEnd onConnectionEndCallback = nullptr,
 		                       const TcpReassemblyConfiguration& config = TcpReassemblyConfiguration());
 
-		/// The most important method of this class which gets a packet from the user and processes it. If this packet
-		/// opens a new connection, ends a connection or contains new data on an existing connection, the relevant
-		/// callback will be called (TcpReassembly#OnTcpMessageReady, TcpReassembly#OnTcpConnectionStart,
-		/// TcpReassembly#OnTcpConnectionEnd)
-		/// @param[in] tcpData A reference to the packet to process
-		/// @return A enum of `TcpReassembly::ReassemblyStatus`, indicating status of TCP reassembly
+
+		ReassemblyStatus reassembleLayer(TcpLayer* tcpLayer, const IPAddress& srcIP, const IPAddress& dstIP, uint32_t flowkey,
+										 std::chrono::time_point<std::chrono::high_resolution_clock> packetTimestamp);
+
+		/**
+		 * The most important method of this class which gets a packet from the user and processes it. If this packet
+		 * opens a new connection, ends a connection or contains new data on an existing connection, the relevant
+		 * callback will be called (TcpReassembly#OnTcpMessageReady, TcpReassembly#OnTcpConnectionStart,
+		 * TcpReassembly#OnTcpConnectionEnd)
+		 * @param[in] tcpData A reference to the packet to process
+		 * @return A enum of `TcpReassembly::ReassemblyStatus`, indicating status of TCP reassembly
+		 */
 		ReassemblyStatus reassemblePacket(Packet& tcpData);
 
 		/// The most important method of this class which gets a raw packet from the user and processes it. If this

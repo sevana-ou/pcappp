@@ -9,7 +9,6 @@
 
 namespace pcpp
 {
-
 	uint32_t IPReassemblyHashPacket(IPv4Layer* ipv4Layer)
 	{
 		ScalarBuffer<uint8_t> vec[3];
@@ -465,6 +464,12 @@ namespace pcpp
 			{
 				Packet tempPacket(fragData->data, IPv4);
 				IPv4Layer* ipLayer = tempPacket.getLayerOfType<IPv4Layer>();
+				if (!ipLayer)
+				{
+					status = MALFORMED_FRAGMENT;
+					return nullptr;
+				}
+
 				iphdr* iphdr = ipLayer->getIPv4Header();
 				iphdr->totalLength = htobe16(fragData->currentOffset + ipLayer->getHeaderLen());
 				iphdr->fragmentOffset = 0;
@@ -473,6 +478,11 @@ namespace pcpp
 			{
 				Packet tempPacket(fragData->data, IPv6);
 				IPv6Layer* ipLayer = tempPacket.getLayerOfType<IPv6Layer>();
+				if (!ipLayer)
+				{
+					status = MALFORMED_FRAGMENT;
+					return nullptr;
+				}
 				tempPacket.getLayerOfType<IPv6Layer>()->getIPv6Header()->payloadLength =
 				    fragData->currentOffset + ipLayer->getHeaderLen();
 			}

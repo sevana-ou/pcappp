@@ -45,6 +45,7 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
   set(CMAKE_LIBRARY_ARCHITECTURE "x64")
 endif()
 
+SET(CMAKE_FIND_LIBRARY_SUFFIXES .a ${CMAKE_FIND_LIBRARY_SUFFIXES})
 find_library(PCAP_LIBRARY NAMES pcap wpcap)
 
 # If Pcap is not found as this level no need to continue
@@ -129,7 +130,7 @@ find_package_handle_standard_args(PCAP REQUIRED_VARS PCAP_LIBRARY PCAP_INCLUDE_D
 
 # create IMPORTED target for libpcap dependency
 if(NOT TARGET PCAP::PCAP)
-  add_library(PCAP::PCAP IMPORTED SHARED)
+  add_library(PCAP::PCAP IMPORTED STATIC)
   set_target_properties(
     PCAP::PCAP
     PROPERTIES

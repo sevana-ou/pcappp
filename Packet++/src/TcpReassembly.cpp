@@ -38,7 +38,7 @@ namespace pcpp
 		return out;
 	}
 
-	static std::chrono::time_point<std::chrono::high_resolution_clock> timespecToTimePoint(const timespec& in)
+	std::chrono::time_point<std::chrono::high_resolution_clock> timespecToTimePoint(const timespec& in)
 	{
 		auto duration = std::chrono::duration_cast<std::chrono::high_resolution_clock::duration>(
 		    std::chrono::seconds(in.tv_sec) + std::chrono::nanoseconds(in.tv_nsec));
@@ -81,16 +81,6 @@ namespace pcpp
 
 	TcpReassembly::ReassemblyStatus TcpReassembly::reassemblePacket(Packet& tcpData)
 	{
-		// automatic cleanup
-		if (m_RemoveConnInfo == true)
-		{
-			if (time(nullptr) >= m_PurgeTimepoint)
-			{
-				purgeClosedConnections();
-				m_PurgeTimepoint = time(nullptr) + PURGE_FREQ_SECS;
-			}
-		}
-
 		// calculate packet's source and dest IP address
 		IPAddress srcIP, dstIP;
 
@@ -120,6 +110,28 @@ namespace pcpp
 			return NonTcpPacket;
 		}
 
+		// calculate flow key for this packet
+		uint32_t flowKey = hash5Tuple(&tcpData);
+
+		// time stamp for this packet
+		auto currTime = timespecToTimePoint(tcpData.getRawPacket()->getPacketTimeStamp());
+
+		return reassembleLayer(tcpLayer, srcIP, dstIP, flowKey, currTime);
+	}
+
+	TcpReassembly::ReassemblyStatus TcpReassembly::reassembleLayer(TcpLayer* tcpLayer, const IPAddress& srcIP, const IPAddress& dstIP, uint32_t flowKey,
+																   std::chrono::time_point<std::chrono::high_resolution_clock> currTime)
+	{
+		// automatic cleanup
+		if (m_RemoveConnInfo == true)
+		{
+			if (time(nullptr) >= m_PurgeTimepoint)
+			{
+				purgeClosedConnections();
+				m_PurgeTimepoint = time(nullptr) + PURGE_FREQ_SECS;
+			}
+		}
+
 		ReassemblyStatus status = TcpMessageHandled;
 
 		// set the TCP payload size
@@ -137,12 +149,6 @@ namespace pcpp
 		}
 
 		TcpReassemblyData* tcpReassemblyData = nullptr;
-
-		// calculate flow key for this packet
-		uint32_t flowKey = hash5Tuple(&tcpData);
-
-		// time stamp for this packet
-		auto currTime = timespecToTimePoint(tcpData.getRawPacket()->getPacketTimeStamp());
 
 		// find the connection in the connection map
 		auto iter = m_ConnectionList.find(flowKey);
@@ -378,7 +384,6 @@ namespace pcpp
 			// return - nothing else to do here
 			return status;
 		}
-
 		// if packet sequence is exactly as expected - this is the "good" case and the most common one
 		else if (sequence == tcpReassemblyData->twoSides[sideIndex].sequence)
 		{

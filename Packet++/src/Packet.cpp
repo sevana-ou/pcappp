@@ -237,7 +237,7 @@ namespace pcpp
 			return false;
 		}
 
-		if (newLayer->isAllocatedToPacket())
+		if (newLayer->isAllocatedToPacket() && newLayer->m_Packet != this)
 		{
 			PCPP_LOG_ERROR("Layer is already allocated to another packet. Cannot use layer in more than one packet");
 			return false;
