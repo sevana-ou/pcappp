@@ -395,6 +395,12 @@ namespace pcpp
 		 */
 		~IPReassembly();
 
+		struct ReassembledPacket
+		{
+			Packet* m_Packet;
+			std::vector<size_t> m_Offsets;
+		};
+
 		/**
 		 * The main API that drives IPReassembly. This method should be called whenever a fragment arrives. This method
 		 * finds the relevant packet this fragment belongs to and runs the IP reassembly logic that is described in
@@ -431,8 +437,8 @@ namespace pcpp
 		 *   packet is returned. Notice it's the user's responsibility to free this pointer when done using it
 		 * - If the reassembled packet isn't ready then nullptr is returned
 		 */
-		Packet* processPacket(Packet* fragment, ReassemblyStatus& status, ProtocolType parseUntil = UnknownProtocol,
-		                      OsiModelLayer parseUntilLayer = OsiModelLayerUnknown);
+		ReassembledPacket processPacket(Packet* fragment, ReassemblyStatus& status, ProtocolType parseUntil = UnknownProtocol,
+										OsiModelLayer parseUntilLayer = OsiModelLayerUnknown, size_t offset = 0);
 
 		/**
 		 * The main API that drives IPReassembly. This method should be called whenever a fragment arrives. This method
@@ -473,8 +479,8 @@ namespace pcpp
 		 *   packet is returned. Notice it's the user's responsibility to free this pointer when done using it
 		 * - If the reassembled packet isn't ready then nullptr is returned
 		 */
-		Packet* processPacket(RawPacket* fragment, ReassemblyStatus& status, ProtocolType parseUntil = UnknownProtocol,
-		                      OsiModelLayer parseUntilLayer = OsiModelLayerUnknown);
+		ReassembledPacket processPacket(RawPacket* fragment, ReassemblyStatus& status, ProtocolType parseUntil = UnknownProtocol,
+										OsiModelLayer parseUntilLayer = OsiModelLayerUnknown, size_t offset = 0);
 
 		/**
 		 * Get a partially reassembled packet. This method returns all the reassembled data that was gathered so far
@@ -539,6 +545,8 @@ namespace pcpp
 			uint32_t fragmentID;
 			PacketKey* packetKey;
 			PointerVector<IPFragment> outOfOrderFragments;
+			std::vector<size_t> packetOffsets;
+
 			IPFragmentData(PacketKey* pktKey, uint32_t fragId)
 			{
 				currentOffset = 0;

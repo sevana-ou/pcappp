@@ -266,8 +266,8 @@ namespace pcpp
 		}
 	}
 
-	Packet* IPReassembly::processPacket(Packet* fragment, ReassemblyStatus& status, ProtocolType parseUntil,
-	                                    OsiModelLayer parseUntilLayer)
+	IPReassembly::ReassembledPacket IPReassembly::processPacket(Packet* fragment, ReassemblyStatus& status, ProtocolType parseUntil,
+										OsiModelLayer parseUntilLayer, size_t offset)
 	{
 		status = NON_IP_PACKET;
 
@@ -276,7 +276,7 @@ namespace pcpp
 		{
 			PCPP_LOG_DEBUG("Got a non-IP packet, returning packet to user");
 			status = NON_IP_PACKET;
-			return fragment;
+			return {fragment};
 		}
 
 		// get IPv4 layer
@@ -297,7 +297,7 @@ namespace pcpp
 			PCPP_LOG_DEBUG("Got a non fragment packet with FragID=0x" << std::hex << fragWrapper->getFragmentId()
 			                                                          << ", returning packet to user");
 			status = NON_FRAGMENT;
-			return fragment;
+			return {fragment};
 		}
 
 		// create a hash from source IP, destination IP and IP/fragment ID
@@ -328,6 +328,8 @@ namespace pcpp
 			// mark this packet as used
 			m_PacketLRU.put(hash, nullptr);
 		}
+		if (offset)
+			fragData->packetOffsets.push_back(offset);
 
 		bool gotLastFragment = false;
 
@@ -362,7 +364,7 @@ namespace pcpp
 				PCPP_LOG_DEBUG("[FragID=0x" << std::hex << fragWrapper->getFragmentId()
 				                            << "] Got duplicated first fragment");
 				status = FRAGMENT;
-				return nullptr;
+				return {nullptr};
 			}
 		}
 
@@ -381,7 +383,7 @@ namespace pcpp
 					PCPP_LOG_DEBUG("[FragID=0x" << std::hex << fragWrapper->getFragmentId()
 					                            << "] Fragment is malformed");
 					status = MALFORMED_FRAGMENT;
-					return nullptr;
+					return {nullptr};
 				}
 
 				PCPP_LOG_DEBUG("[FragID=0x" << std::hex << fragWrapper->getFragmentId()
@@ -413,6 +415,12 @@ namespace pcpp
 
 				// create a new IPFragment and copy the fragment data and params to it
 				size_t payloadSize = fragWrapper->getIPLayerPayloadSize();
+				if (payloadSize > 65535)
+				{
+					status = MALFORMED_FRAGMENT;
+					return {nullptr};
+				}
+
 				IPFragment* newFrag = new IPFragment();
 				newFrag->fragmentOffset = fragWrapper->getFragmentOffset();
 				newFrag->fragmentData = new uint8_t[payloadSize];
@@ -424,7 +432,7 @@ namespace pcpp
 				fragData->outOfOrderFragments.pushBack(newFrag);
 
 				status = OUT_OF_ORDER_FRAGMENT;
-				return nullptr;
+				return {nullptr};
 			}
 			else
 			{
@@ -450,7 +458,7 @@ namespace pcpp
 				if (!ipLayer)
 				{
 					status = MALFORMED_FRAGMENT;
-					return nullptr;
+					return {nullptr};
 				}
 
 				iphdr* iphdr = ipLayer->getIPv4Header();
@@ -464,7 +472,7 @@ namespace pcpp
 				if (!ipLayer)
 				{
 					status = MALFORMED_FRAGMENT;
-					return nullptr;
+					return {nullptr};
 				}
 				tempPacket.getLayerOfType<IPv6Layer>()->getIPv6Header()->payloadLength =
 				    fragData->currentOffset + ipLayer->getHeaderLen();
@@ -492,11 +500,12 @@ namespace pcpp
 			                            << "] Deleting fragment data from map");
 
 			// delete the IPFragmentData object and remove it from the map
+			auto offsets = std::move(fragData->packetOffsets);
 			delete fragData;
 			m_FragmentMap.erase(iter);
 			m_PacketLRU.eraseElement(hash);
 			status = REASSEMBLED;
-			return reassembledPacket;
+			return {reassembledPacket, offsets};
 		}
 
 		// if got to here it means this fragment is either the first fragment or a fragment in the middle. Set the
@@ -504,15 +513,15 @@ namespace pcpp
 		if (status != FIRST_FRAGMENT)
 			status = FRAGMENT;
 
-		return nullptr;
+		return {nullptr};
 	}
 
-	Packet* IPReassembly::processPacket(RawPacket* fragment, ReassemblyStatus& status, ProtocolType parseUntil,
-	                                    OsiModelLayer parseUntilLayer)
+	IPReassembly::ReassembledPacket IPReassembly::processPacket(RawPacket* fragment, ReassemblyStatus& status, ProtocolType parseUntil,
+																OsiModelLayer parseUntilLayer, size_t offset)
 	{
 		Packet* parsedFragment = new Packet(fragment, false, parseUntil, parseUntilLayer);
-		Packet* result = processPacket(parsedFragment, status, parseUntil, parseUntilLayer);
-		if (result != parsedFragment)
+		auto result = processPacket(parsedFragment, status, parseUntil, parseUntilLayer, offset);
+		if (result.m_Packet != parsedFragment)
 			delete parsedFragment;
 
 		return result;
