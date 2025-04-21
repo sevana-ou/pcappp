@@ -86,7 +86,7 @@ if(PCAPPP_USE_SANITIZER)
 endif()
 
 # Build options (Turn on Examples and Tests if it's the main project)
-option(PCAPPP_BUILD_EXAMPLES "Build Examples" ${PCAPPP_MAIN_PROJECT})
+option(PCAPPP_BUILD_EXAMPLES "Build Examples" OFF)
 cmake_dependent_option(
   PCAPPP_BUILD_TUTORIALS
   "Build Tutorials"
@@ -94,7 +94,7 @@ cmake_dependent_option(
   "PCAPPP_BUILD_EXAMPLES"
   OFF
 )
-option(PCAPPP_BUILD_TESTS "Build Tests" ${PCAPPP_MAIN_PROJECT})
+option(PCAPPP_BUILD_TESTS "Build Tests" OFF)
 option(PCAPPP_BUILD_COVERAGE "Generate Coverage Report" OFF)
 option(PCAPPP_BUILD_FUZZERS "Build Fuzzers binaries" OFF)
 option(PCAPPP_BUILD_REPRODUCIBLE "Build a reproducible version" OFF)

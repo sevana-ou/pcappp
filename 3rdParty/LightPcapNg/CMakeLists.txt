@@ -24,6 +24,8 @@ add_library(
   LightPcapNg/src/light_zstd_compression.c
 )
 
+set_property(TARGET light_pcapng PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 target_compile_definitions(light_pcapng PUBLIC -DUNIVERSAL)
 
 if(BUILD_SHARED_LIBS)

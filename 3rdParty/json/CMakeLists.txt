@@ -3,3 +3,4 @@ add_library(json INTERFACE)
 target_include_directories(json INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 target_sources(json INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include/json.hpp)
+set_property(TARGET json PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
