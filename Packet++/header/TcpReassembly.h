@@ -559,7 +559,7 @@ namespace pcpp
 		ConnectionList m_ConnectionList;
 		ConnectionInfoList m_ConnectionInfo;
 		CleanupList m_CleanupList;
-		bool m_RemoveConnInfo;
+        bool m_RemoveConnInfo = true;
 		uint32_t m_ClosedConnectionDelay;
 		uint32_t m_MaxNumToClean;
 		size_t m_MaxOutOfOrderFragments;

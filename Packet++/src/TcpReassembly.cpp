@@ -145,9 +145,11 @@ namespace pcpp
 		// ignore ACK packets or TCP packets with no payload (except for SYN, FIN or RST packets which we'll later need)
 		if (tcpPayloadSize == 0 && tcpLayer->getTcpHeader()->synFlag == 0 && !isFinOrRst)
 		{
+            std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP ignore flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 			return Ignore_PacketWithNoData;
 		}
 
+        std::cout << __PRETTY_FUNCTION__ << std::endl << "TCP fragment flow key: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 		TcpReassemblyData* tcpReassemblyData = nullptr;
 
 		// find the connection in the connection map
@@ -169,6 +171,7 @@ namespace pcpp
 
 			m_ConnectionInfo[flowKey] = tcpReassemblyData->connData;
 
+            std::cout << __PRETTY_FUNCTION__ << std::endl << "TCP connection detected flowkey: " << flowKey << std::endl << std::endl;
 			// fire connection start callback
 			if (m_OnConnStart != nullptr)
 				m_OnConnStart(tcpReassemblyData->connData, m_UserCookie);
@@ -325,9 +328,10 @@ namespace pcpp
 			if (tcpLayer->getTcpHeader()->synFlag != 0)
 				tcpReassemblyData->twoSides[sideIndex].sequence++;
 
+            std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP payload flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 			// send data to the callback
 			if (tcpPayloadSize != 0 && m_OnMessageReadyCallback != nullptr)
-			{
+			{                
 				TcpStreamData streamData(tcpLayer->getLayerPayload(), tcpPayloadSize, 0, tcpReassemblyData->connData,
 				                         currTime);
 				m_OnMessageReadyCallback(sideIndex, streamData, m_UserCookie);
@@ -362,6 +366,8 @@ namespace pcpp
 
 				// update the sequence for this side to include the new data that was seen
 				tcpReassemblyData->twoSides[sideIndex].sequence += tcpPayloadSize - newLength;
+
+                std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP payload flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 
 				// send only the new data to the callback
 				if (m_OnMessageReadyCallback != nullptr)
@@ -416,6 +422,7 @@ namespace pcpp
 				tcpReassemblyData->twoSides[sideIndex].sequence++;
 
 			// send the data to the callback
+            std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP payload flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 			if (m_OnMessageReadyCallback != nullptr)
 			{
 				TcpStreamData streamData(tcpLayer->getLayerPayload(), tcpPayloadSize, 0, tcpReassemblyData->connData,
@@ -700,8 +707,6 @@ namespace pcpp
 						dataWithMissingDataText.insert(dataWithMissingDataText.end(), curTcpFrag->data,
 						                               curTcpFrag->data + curTcpFrag->dataLength);
 
-						// TcpStreamData streamData(curTcpFrag->data, curTcpFrag->dataLength,
-						// tcpReassemblyData->connData);
 						TcpStreamData streamData(&dataWithMissingDataText[0], dataWithMissingDataText.size(),
 						                         missingDataLen, tcpReassemblyData->connData, curTcpFrag->timestamp);
 						m_OnMessageReadyCallback(sideIndex, streamData, m_UserCookie);
@@ -726,6 +731,8 @@ namespace pcpp
 
 	void TcpReassembly::closeConnection(uint32_t flowKey)
 	{
+        std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP conn close flowkey: " << flowKey << std::endl << std::endl;
+
 		closeConnectionInternal(flowKey, TcpReassembly::TcpReassemblyConnectionClosedManually);
 	}
 
