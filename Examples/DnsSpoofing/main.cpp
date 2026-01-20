@@ -239,7 +239,7 @@ void handleDnsRequest(pcpp::RawPacket* packet, pcpp::PcapLiveDevice* dev, void* 
 	dnsRequest.computeCalculateFields();
 
 	// send DNS response back to the network
-	if (!dev->sendPacket(&dnsRequest))
+	if (!dev->sendPacket(dnsRequest))
 		return;
 
 	args->stats.numOfSpoofedDnsRequests++;
@@ -264,7 +264,7 @@ bool stringCountComparer(const std::pair<std::string, int>& first, const std::pa
 void onApplicationInterrupted(void* cookie)
 {
 	DnsSpoofingArgs* args = (DnsSpoofingArgs*)cookie;
-	if (args->stats.spoofedHosts.size() == 0)
+	if (args->stats.spoofedHosts.empty())
 	{
 		std::cout << std::endl << "Application closing. No hosts were spoofed." << std::endl;
 	}
@@ -348,7 +348,7 @@ void doDnsSpoofing(pcpp::PcapLiveDevice* dev, const pcpp::IPAddress& dnsServer, 
 	while (!args.shouldStop)
 	{
 		std::cout << "Spoofed " << args.stats.numOfSpoofedDnsRequests << " DNS requests so far" << std::endl;
-		pcpp::multiPlatformSleep(5);
+		std::this_thread::sleep_for(std::chrono::seconds(5));
 	}
 }
 
@@ -450,7 +450,7 @@ int main(int argc, char* argv[])
 		EXIT_WITH_ERROR("Interface name or IP weren't provided. Please use the -i switch or -h for help");
 	}
 
-	dev = pcpp::PcapLiveDeviceList::getInstance().getPcapLiveDeviceByIpOrName(interfaceNameOrIP);
+	dev = pcpp::PcapLiveDeviceList::getInstance().getDeviceByIpOrName(interfaceNameOrIP);
 	if (dev == nullptr)
 		EXIT_WITH_ERROR("Couldn't find interface by provided IP address or name");
 

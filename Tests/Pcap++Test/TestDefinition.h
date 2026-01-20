@@ -12,13 +12,17 @@ PTF_TEST_CASE(TestIPv4Network);
 PTF_TEST_CASE(TestIPv6Network);
 PTF_TEST_CASE(TestIPNetwork);
 
+// Implemented in ObjectPoolTests.cpp
+PTF_TEST_CASE(TestObjectPool);
+
 // Implemented in LoggerTests.cpp
 PTF_TEST_CASE(TestLogger);
 PTF_TEST_CASE(TestLoggerMultiThread);
 
 // Implemented in FileTests.cpp
 PTF_TEST_CASE(TestPcapFileReadWrite);
-PTF_TEST_CASE(TestPcapFilePrecision);
+PTF_TEST_CASE(TestPcapFileMicroPrecision);
+PTF_TEST_CASE(TestPcapFileNanoPrecision);
 PTF_TEST_CASE(TestPcapSllFileReadWrite);
 PTF_TEST_CASE(TestPcapSll2FileReadWrite);
 PTF_TEST_CASE(TestPcapRawIPFileReadWrite);
@@ -90,6 +94,7 @@ PTF_TEST_CASE(TestIPFragMultipleFrags);
 PTF_TEST_CASE(TestIPFragMapOverflow);
 PTF_TEST_CASE(TestIPFragRemove);
 PTF_TEST_CASE(TestIPFragWithPadding);
+PTF_TEST_CASE(TestIPv4MalformedFragment);
 
 // Implemented in PfRingTests.cpp
 PTF_TEST_CASE(TestPfRingDevice);

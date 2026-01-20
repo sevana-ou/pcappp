@@ -276,8 +276,8 @@ struct TcpReassemblyData
 	}
 };
 
-// typedef representing the connection manager
-typedef std::unordered_map<uint32_t, TcpReassemblyData> TcpReassemblyConnMgr;
+// using declaration representing the connection manager
+using TcpReassemblyConnMgr = std::unordered_map<uint32_t, TcpReassemblyData>;
 
 /**
  * Print application usage
@@ -583,7 +583,7 @@ void doTcpReassemblyOnLiveTraffic(pcpp::PcapLiveDevice* dev, pcpp::TcpReassembly
 
 	// run in an endless loop until the user presses ctrl+c
 	while (!shouldStop)
-		pcpp::multiPlatformSleep(1);
+		std::this_thread::sleep_for(std::chrono::seconds(1));
 
 	// stop capturing and close the live device
 	dev->stopCapture();
@@ -689,8 +689,7 @@ int main(int argc, char* argv[])
 	else  // analyze in live traffic mode
 	{
 		// extract pcap live device by interface name or IP address
-		pcpp::PcapLiveDevice* dev =
-		    pcpp::PcapLiveDeviceList::getInstance().getPcapLiveDeviceByIpOrName(interfaceNameOrIP);
+		pcpp::PcapLiveDevice* dev = pcpp::PcapLiveDeviceList::getInstance().getDeviceByIpOrName(interfaceNameOrIP);
 		if (dev == nullptr)
 			EXIT_WITH_ERROR("Couldn't find interface by provided IP address or name");
 

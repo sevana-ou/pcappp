@@ -1,6 +1,7 @@
 #include <iostream>
 #include <algorithm>
 #include "PcapLiveDeviceList.h"
+#include "Packet.h"
 #include "SystemUtils.h"
 /**
  * A struct for collecting packet statistics
@@ -109,7 +110,7 @@ int main(int argc, char* argv[])
 	std::string interfaceIPAddr = "10.0.0.1";
 
 	// find the interface by IP address
-	auto* dev = pcpp::PcapLiveDeviceList::getInstance().getPcapLiveDeviceByIp(interfaceIPAddr);
+	auto* dev = pcpp::PcapLiveDeviceList::getInstance().getDeviceByIp(interfaceIPAddr);
 	if (dev == nullptr)
 	{
 		std::cerr << "Cannot find interface with IPv4 address of '" << interfaceIPAddr << "'" << std::endl;
@@ -152,7 +153,7 @@ int main(int argc, char* argv[])
 	dev->startCapture(onPacketArrives, &stats);
 
 	// sleep for 10 seconds in main thread, in the meantime packets are captured in the async thread
-	pcpp::multiPlatformSleep(10);
+	std::this_thread::sleep_for(std::chrono::seconds(10));
 
 	// stop capturing packets
 	dev->stopCapture();
@@ -176,7 +177,7 @@ int main(int argc, char* argv[])
 	dev->startCapture(packetVec);
 
 	// sleep for 10 seconds in main thread, in the meantime packets are captured in the async thread
-	pcpp::multiPlatformSleep(10);
+	std::this_thread::sleep_for(std::chrono::seconds(10));
 
 	// stop capturing packets
 	dev->stopCapture();
@@ -264,7 +265,7 @@ int main(int argc, char* argv[])
 	dev->startCapture(onPacketArrives, &stats);
 
 	// sleep for 10 seconds in main thread, in the meantime packets are captured in the async thread
-	pcpp::multiPlatformSleep(10);
+	std::this_thread::sleep_for(std::chrono::seconds(10));
 
 	// stop capturing packets
 	dev->stopCapture();

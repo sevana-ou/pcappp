@@ -66,10 +66,13 @@
 static const char* NFLOG_IFACE = "nflog";
 static const int DEFAULT_SNAPLEN = 9000;
 
+#ifndef PCAP_TSTAMP_HOST_HIPREC_UNSYNCED
+// PCAP_TSTAMP_HOST_HIPREC_UNSYNCED defined only in libpcap > 1.10.0
+#	define PCAP_TSTAMP_HOST_HIPREC_UNSYNCED 5
+#endif
+
 namespace pcpp
 {
-
-#ifdef HAS_SET_DIRECTION_ENABLED
 	static pcap_direction_t directionTypeMap(PcapLiveDevice::PcapDirection direction)
 	{
 		switch (direction)
@@ -84,7 +87,126 @@ namespace pcpp
 			throw std::invalid_argument("Unknown direction type");
 		}
 	}
+
+	static int getPcapTimestampProvider(const PcapLiveDevice::TimestampProvider timestampProvider)
+	{
+#ifdef HAS_TIMESTAMP_TYPES_ENABLED
+		switch (timestampProvider)
+		{
+		case PcapLiveDevice::TimestampProvider::Host:
+			return PCAP_TSTAMP_HOST;
+		case PcapLiveDevice::TimestampProvider::HostLowPrecision:
+			return PCAP_TSTAMP_HOST_LOWPREC;
+		case PcapLiveDevice::TimestampProvider::HostHighPrecision:
+			return PCAP_TSTAMP_HOST_HIPREC;
+		case PcapLiveDevice::TimestampProvider::Adapter:
+			return PCAP_TSTAMP_ADAPTER;
+		case PcapLiveDevice::TimestampProvider::AdapterUnsynced:
+			return PCAP_TSTAMP_ADAPTER_UNSYNCED;
+		case PcapLiveDevice::TimestampProvider::HostHighPrecisionUnsynced:
+			return PCAP_TSTAMP_HOST_HIPREC_UNSYNCED;
+		}
+		return PCAP_TSTAMP_HOST;
+#else
+		throw std::logic_error("Error getting the timestamp provider - it is available only from libpcap 1.2");
 #endif
+	}
+
+	static int getPcapPrecision(const PcapLiveDevice::TimestampPrecision timestampPrecision)
+	{
+#ifdef HAS_TIMESTAMP_PRECISION_ENABLED
+		switch (timestampPrecision)
+		{
+		case PcapLiveDevice::TimestampPrecision::Microseconds:
+			return PCAP_TSTAMP_PRECISION_MICRO;
+		case PcapLiveDevice::TimestampPrecision::Nanoseconds:
+			return PCAP_TSTAMP_PRECISION_NANO;
+		}
+		return PCAP_TSTAMP_PRECISION_MICRO;
+#else
+		throw std::logic_error("Error getting timestamp precision - it is available only from libpcap 1.5");
+#endif
+	}
+
+	static bool isTimestampProviderSupportedByDevice(const internal::PcapHandle& pcap,
+	                                                 const PcapLiveDevice::TimestampProvider timestampProvider)
+	{
+#ifdef HAS_TIMESTAMP_TYPES_ENABLED
+		const auto tstampType = getPcapTimestampProvider(timestampProvider);
+
+		int* supportedTstampTypesRaw;
+		const int numSupportedTstampTypes = pcap_list_tstamp_types(pcap.get(), &supportedTstampTypesRaw);
+
+		struct TimestampTypesDeleter
+		{
+			void operator()(int* ptr) const noexcept
+			{
+				pcap_free_tstamp_types(ptr);
+			}
+		};
+
+		std::unique_ptr<int[], TimestampTypesDeleter> supportedTstampTypes(supportedTstampTypesRaw);
+
+		if (numSupportedTstampTypes < 0)
+		{
+			PCPP_LOG_ERROR("Error retrieving timestamp types - default 'Host' will be used, error message: "
+			               << pcap.getLastError() << "'");
+			return false;
+		}
+
+		return std::find(supportedTstampTypes.get(), supportedTstampTypes.get() + numSupportedTstampTypes,
+		                 tstampType) != supportedTstampTypes.get() + numSupportedTstampTypes;
+#else
+		throw std::logic_error("Error retrieving timestamp types - it is available only from libpcap 1.2");
+#endif
+	}
+
+	static void setTimestampProvider(internal::PcapHandle& pcap,
+	                                 const PcapLiveDevice::TimestampProvider timestampProvider)
+	{
+#ifdef HAS_TIMESTAMP_TYPES_ENABLED
+		if (!isTimestampProviderSupportedByDevice(pcap, timestampProvider))
+		{
+			throw std::runtime_error("Selected timestamping provider is not supported");
+		}
+
+		const int ret = pcap_set_tstamp_type(pcap.get(), getPcapTimestampProvider(timestampProvider));
+		if (ret != 0)
+		{
+			throw std::runtime_error("Cannot create the pcap device, error was: " + std::string(pcap.getLastError()));
+		}
+
+#else
+		throw std::runtime_error("Error setting timestamp provider - it is available only from libpcap 1.2");
+#endif
+	}
+
+	static void setTimestampPrecision(const internal::PcapHandle& pcap,
+	                                  const PcapLiveDevice::TimestampPrecision timestampPrecision)
+	{
+#ifdef HAS_TIMESTAMP_PRECISION_ENABLED
+		const int ret = pcap_set_tstamp_precision(pcap.get(), getPcapPrecision(timestampPrecision));
+		switch (ret)
+		{
+		case 0:
+		{
+			return;
+		}
+		case PCAP_ERROR_TSTAMP_PRECISION_NOTSUP:
+		{
+			throw std::runtime_error(
+			    "Failed to set timestamping precision: the capture device does not support the requested precision");
+		}
+		default:
+		{
+			throw std::runtime_error("Failed to set timestamping precision, error was: " +
+			                         std::string(pcap.getLastError()));
+		}
+		}
+#else
+		throw std::runtime_error("Error setting timestamp precision - it is available only from libpcap 1.5");
+#endif
+	}
 
 	PcapLiveDevice::DeviceInterfaceDetails::DeviceInterfaceDetails(pcap_if_t* pInterface)
 	    : name(pInterface->name), isLoopback(pInterface->flags & PCAP_IF_LOOPBACK)
@@ -107,6 +229,170 @@ namespace pcpp
 			}
 		}
 	}
+
+	namespace
+	{
+		struct StatisticsUpdateContext
+		{
+			OnStatsUpdateCallback cbOnStatsUpdate;
+			void* cbOnStatsUpdateUserCookie = nullptr;
+			std::chrono::milliseconds updateInterval = std::chrono::seconds(1);
+		};
+
+		void statsThreadMain(std::atomic<bool>& stopFlag, internal::PcapHandle const& pcapDescriptor,
+		                     StatisticsUpdateContext context)
+		{
+			if (context.cbOnStatsUpdate == nullptr)
+			{
+				PCPP_LOG_ERROR("No callback provided for statistics updates");
+				return;
+			}
+
+			PCPP_LOG_DEBUG("Begin periodic statistics update procedure");
+
+			IPcapDevice::PcapStats stats;
+			while (!stopFlag.load())
+			{
+				try
+				{
+					pcapDescriptor.getStatistics(stats);
+					context.cbOnStatsUpdate(stats, context.cbOnStatsUpdateUserCookie);
+				}
+				catch (const std::exception& ex)
+				{
+					PCPP_LOG_ERROR("Exception occurred while invoking statistics update callback: " << ex.what());
+					break;
+				}
+				catch (...)
+				{
+					PCPP_LOG_ERROR("Unknown exception occurred while invoking statistics update callback");
+					break;
+				}
+				std::this_thread::sleep_for(context.updateInterval);
+			}
+			PCPP_LOG_DEBUG("Ended periodic statistics update procedure");
+		}
+
+		struct CaptureContext
+		{
+			PcapLiveDevice* device = nullptr;
+			OnPacketArrivesCallback callback;
+			void* userCookie = nullptr;
+		};
+
+		struct AccumulatorCaptureContext
+		{
+			PcapLiveDevice* device = nullptr;
+			RawPacketVector* capturedPackets = nullptr;
+		};
+
+		// A noop function to be used when no callback is set
+		void onPacketArrivesNoop(uint8_t* user, const pcap_pkthdr* pkthdr, const uint8_t* packet)
+		{}
+
+		// @brief Wraps the raw packet data into a RawPacket instance and calls the user callback
+		// @param user A pointer to a CaptureContext instance
+		// @param pkthdr A pointer to the pcap_pkthdr struct
+		// @param packet A pointer to the raw packet data
+		void onPacketArrivesCallback(uint8_t* user, const pcap_pkthdr* pkthdr, const uint8_t* packet)
+		{
+			auto* context = reinterpret_cast<CaptureContext*>(user);
+			if (context == nullptr || context->device == nullptr || context->callback == nullptr)
+			{
+				PCPP_LOG_ERROR("Unable to extract PcapLiveDevice instance or callback");
+				return;
+			}
+
+			// TODO: Add exception handling to tunnel the exceptions from here to the capture thread
+			// through the C code boundary
+
+			RawPacket rawPacket(packet, pkthdr->caplen, pkthdr->ts, false, context->device->getLinkType());
+			context->callback(&rawPacket, context->device, context->userCookie);
+		}
+
+		/// @brief Wraps the raw packet data into a RawPacket instance and adds it to the captured packets vector
+		/// @param user A pointer to an AccumulatorCaptureContext instance
+		/// @param pkthdr A pointer to the pcap_pkthdr struct
+		/// @param packet A pointer to the raw packet data
+		void onPacketArrivesAccumulator(uint8_t* user, const pcap_pkthdr* pkthdr, const uint8_t* packet)
+		{
+			auto* context = reinterpret_cast<AccumulatorCaptureContext*>(user);
+			if (context == nullptr || context->device == nullptr || context->capturedPackets == nullptr)
+			{
+				PCPP_LOG_ERROR("Unable to extract PcapLiveDevice instance or captured packets vector");
+				return;
+			}
+
+			// TODO: Add exception handling to tunnel the exceptions from here to the capture thread
+			// through the C code boundary
+
+			uint8_t* packetData = new uint8_t[pkthdr->caplen];
+			std::memcpy(packetData, packet, pkthdr->caplen);
+			auto rawPacket = std::make_unique<RawPacket>(packetData, pkthdr->caplen, pkthdr->ts, true,
+			                                             context->device->getLinkType());
+			context->capturedPackets->pushBack(std::move(rawPacket));
+		}
+
+		/// @brief A procedure that dispatches packets to a user-defined callback function whenever a packet arrives.
+		///
+		/// The procedure runs in a loop until the `stopFlag` is set to true.
+		/// The procedure will set the `hasStarted` flag to true at the start of the procedure.
+		///
+		/// @param stopFlag A reference to an atomic boolean that indicates when to stop capturing packets
+		/// @param hasStarted A reference to an atomic boolean that indicates when the capture thread has started
+		/// @param pcapDescriptor A reference to the pcap handle on which to call pcap_dispatch
+		/// @param context A CaptureContext instance that holds the device, callback and user cookie.
+		void captureThreadMain(std::atomic_bool& stopFlag, std::atomic_bool& hasStarted,
+		                       internal::PcapHandle const& pcapDescriptor, CaptureContext context)
+		{
+			PCPP_LOG_DEBUG("Started capture thread for device '" << context.device->getName() << "'");
+			hasStarted.store(true);
+
+			// If the callback is null, we use a no-op handler to avoid unnecessary overhead
+			// Statistics only capture still requires pcap_dispatch to be called, but we don't need to process
+			// packets.
+			pcap_handler callbackHandler = context.callback ? onPacketArrivesCallback : onPacketArrivesNoop;
+
+			while (!stopFlag.load())
+			{
+				if (pcap_dispatch(pcapDescriptor.get(), -1, callbackHandler, reinterpret_cast<uint8_t*>(&context)) ==
+				    -1)
+				{
+					PCPP_LOG_ERROR("pcap_dispatch returned an error: " << pcapDescriptor.getLastError());
+					stopFlag.store(true);
+				}
+			}
+
+			PCPP_LOG_DEBUG("Ended capture thread for device '" << context.device->getName() << "'");
+		}
+
+		/// @brief A procedure that accumulates captured packets into a vector.
+		///
+		/// The procedure runs in a loop until the `stopFlag` is set to true.
+		/// The procedure will set the `hasStarted` flag to true at the start of the procedure.
+		///
+		/// @param stopFlag A reference to an atomic boolean that indicates when to stop capturing packets
+		/// @param hasStarted A reference to an atomic boolean that indicates when the capture thread has started
+		/// @param pcapDescriptor A reference to the pcap handle on which to call pcap_dispatch
+		/// @param context An AccumulatorCaptureContext instance that holds the device and the captured packets vector.
+		void captureThreadMainAccumulator(std::atomic_bool& stopFlag, std::atomic_bool& hasStarted,
+		                                  internal::PcapHandle const& pcapDescriptor, AccumulatorCaptureContext context)
+		{
+			PCPP_LOG_DEBUG("Started capture thread for device '" << context.device->getName() << "'");
+			hasStarted.store(true);
+			while (!stopFlag.load())
+			{
+				if (pcap_dispatch(pcapDescriptor.get(), 100, onPacketArrivesAccumulator,
+				                  reinterpret_cast<uint8_t*>(&context)) == -1)
+				{
+					PCPP_LOG_ERROR("pcap_dispatch returned an error: " << pcapDescriptor.getLastError());
+					stopFlag.store(true);
+				}
+			}
+
+			PCPP_LOG_DEBUG("Ended capture thread for device '" << context.device->getName() << "'");
+		}
+	}  // namespace
 
 	PcapLiveDevice::PcapLiveDevice(DeviceInterfaceDetails interfaceDetails, bool calculateMTU, bool calculateMacAddress,
 	                               bool calculateDefaultGateway)
@@ -141,55 +427,15 @@ namespace pcpp
 
 		// init all other members
 		m_CaptureThreadStarted = false;
-		m_StatsThreadStarted = false;
 		m_StopThread = false;
 		m_CaptureThread = {};
-		m_StatsThread = {};
-		m_cbOnPacketArrives = nullptr;
-		m_cbOnStatsUpdate = nullptr;
 		m_cbOnPacketArrivesBlockingMode = nullptr;
 		m_cbOnPacketArrivesBlockingModeUserCookie = nullptr;
-		m_IntervalToUpdateStats = 0;
-		m_cbOnPacketArrivesUserCookie = nullptr;
-		m_cbOnStatsUpdateUserCookie = nullptr;
-		m_CaptureCallbackMode = true;
-		m_CapturedPackets = nullptr;
 		if (calculateMacAddress)
 		{
 			setDeviceMacAddress();
 			PCPP_LOG_DEBUG("   MAC addr: " << m_MacAddress);
 		}
-	}
-
-	void PcapLiveDevice::onPacketArrives(uint8_t* user, const struct pcap_pkthdr* pkthdr, const uint8_t* packet)
-	{
-		PcapLiveDevice* pThis = reinterpret_cast<PcapLiveDevice*>(user);
-		if (pThis == nullptr)
-		{
-			PCPP_LOG_ERROR("Unable to extract PcapLiveDevice instance");
-			return;
-		}
-
-		RawPacket rawPacket(packet, pkthdr->caplen, pkthdr->ts, false, pThis->getLinkType());
-
-		if (pThis->m_cbOnPacketArrives != nullptr)
-			pThis->m_cbOnPacketArrives(&rawPacket, pThis, pThis->m_cbOnPacketArrivesUserCookie);
-	}
-
-	void PcapLiveDevice::onPacketArrivesNoCallback(uint8_t* user, const struct pcap_pkthdr* pkthdr,
-	                                               const uint8_t* packet)
-	{
-		PcapLiveDevice* pThis = reinterpret_cast<PcapLiveDevice*>(user);
-		if (pThis == nullptr)
-		{
-			PCPP_LOG_ERROR("Unable to extract PcapLiveDevice instance");
-			return;
-		}
-
-		uint8_t* packetData = new uint8_t[pkthdr->caplen];
-		memcpy(packetData, packet, pkthdr->caplen);
-		RawPacket* rawPacketPtr = new RawPacket(packetData, pkthdr->caplen, pkthdr->ts, true, pThis->getLinkType());
-		pThis->m_CapturedPackets->pushBack(rawPacketPtr);
 	}
 
 	void PcapLiveDevice::onPacketArrivesBlockingMode(uint8_t* user, const struct pcap_pkthdr* pkthdr,
@@ -210,155 +456,118 @@ namespace pcpp
 				pThis->m_StopThread = true;
 	}
 
-	void PcapLiveDevice::captureThreadMain()
-	{
-		PCPP_LOG_DEBUG("Started capture thread for device '" << m_InterfaceDetails.name << "'");
-		m_CaptureThreadStarted = true;
-
-		if (m_CaptureCallbackMode)
-		{
-			while (!m_StopThread)
-			{
-				if (pcap_dispatch(m_PcapDescriptor.get(), -1, onPacketArrives, reinterpret_cast<uint8_t*>(this)) == -1)
-				{
-					PCPP_LOG_ERROR("pcap_dispatch returned an error: " << m_PcapDescriptor.getLastError());
-					m_StopThread = true;
-				}
-			}
-		}
-		else
-		{
-			while (!m_StopThread)
-			{
-				if (pcap_dispatch(m_PcapDescriptor.get(), 100, onPacketArrivesNoCallback,
-				                  reinterpret_cast<uint8_t*>(this)) == -1)
-				{
-					PCPP_LOG_ERROR("pcap_dispatch returned an error: " << m_PcapDescriptor.getLastError());
-					m_StopThread = true;
-				}
-			}
-		}
-		PCPP_LOG_DEBUG("Ended capture thread for device '" << m_InterfaceDetails.name << "'");
-	}
-
-	void PcapLiveDevice::statsThreadMain()
-	{
-		PCPP_LOG_DEBUG("Started stats thread for device '" << m_InterfaceDetails.name << "'");
-		while (!m_StopThread)
-		{
-			PcapStats stats;
-			getStatistics(stats);
-			m_cbOnStatsUpdate(stats, m_cbOnStatsUpdateUserCookie);
-			multiPlatformSleep(m_IntervalToUpdateStats);
-		}
-		PCPP_LOG_DEBUG("Ended stats thread for device '" << m_InterfaceDetails.name << "'");
-	}
-
-	pcap_t* PcapLiveDevice::doOpen(const DeviceConfiguration& config)
+	internal::PcapHandle PcapLiveDevice::doOpen(const DeviceConfiguration& config)
 	{
 		char errbuf[PCAP_ERRBUF_SIZE] = { '\0' };
 		std::string device_name = m_InterfaceDetails.name;
 
-		if (device_name == NFLOG_IFACE)
+		if (isNflogDevice())
 		{
-			device_name += ":" + std::to_string(config.nflogGroup & 0xffff);
+			device_name += ":";  // prevent UB in string concatenation
+			device_name += std::to_string(config.nflogGroup & 0xffff);
 		}
 
-		pcap_t* pcap = pcap_create(device_name.c_str(), errbuf);
+		auto pcap = internal::PcapHandle(pcap_create(device_name.c_str(), errbuf));
 		if (!pcap)
 		{
-			PCPP_LOG_ERROR(errbuf);
-			return pcap;
+			throw std::runtime_error("Cannot create the pcap device, error was: " + std::string(errbuf));
 		}
-		int ret = pcap_set_snaplen(pcap, config.snapshotLength <= 0 ? DEFAULT_SNAPLEN : config.snapshotLength);
+
+		int ret = pcap_set_snaplen(pcap.get(), config.snapshotLength <= 0 ? DEFAULT_SNAPLEN : config.snapshotLength);
 		if (ret != 0)
 		{
-			PCPP_LOG_ERROR(pcap_geterr(pcap));
+			throw std::runtime_error("Cannot set snaplan, error was: " + std::string(pcap.getLastError()));
 		}
-		ret = pcap_set_promisc(pcap, config.mode);
+
+		ret = pcap_set_promisc(pcap.get(), config.mode);
 		if (ret != 0)
 		{
-			PCPP_LOG_ERROR(pcap_geterr(pcap));
+			throw std::runtime_error("Cannot set promiscuous mode, error was: " + std::string(pcap.getLastError()));
 		}
 
 		int timeout = (config.packetBufferTimeoutMs <= 0 ? LIBPCAP_OPEN_LIVE_TIMEOUT : config.packetBufferTimeoutMs);
-		ret = pcap_set_timeout(pcap, timeout);
+		ret = pcap_set_timeout(pcap.get(), timeout);
 		if (ret != 0)
 		{
-			PCPP_LOG_ERROR(pcap_geterr(pcap));
+			throw std::runtime_error("Cannot set timeout on device, error was: " + std::string(pcap.getLastError()));
 		}
 
 		if (config.packetBufferSize >= 100)
 		{
-			ret = pcap_set_buffer_size(pcap, config.packetBufferSize);
+			ret = pcap_set_buffer_size(pcap.get(), config.packetBufferSize);
 			if (ret != 0)
 			{
-				PCPP_LOG_ERROR(pcap_geterr(pcap));
+				throw std::runtime_error("Cannot set buffer size, error was: " + std::string(pcap.getLastError()));
 			}
 		}
 
 #ifdef HAS_PCAP_IMMEDIATE_MODE
-		ret = pcap_set_immediate_mode(pcap, 1);
-		if (ret == 0)
-		{
-			PCPP_LOG_DEBUG("Immediate mode is activated");
-		}
-		else
-		{
-			PCPP_LOG_ERROR("Failed to activate immediate mode, error code: '" << ret << "', error message: '"
-			                                                                  << pcap_geterr(pcap) << "'");
-		}
-#endif
-
-		ret = pcap_activate(pcap);
+		ret = pcap_set_immediate_mode(pcap.get(), 1);
 		if (ret != 0)
 		{
-			PCPP_LOG_ERROR(pcap_geterr(pcap));
-			pcap_close(pcap);
-			return nullptr;
-		}
-
-#ifdef HAS_SET_DIRECTION_ENABLED
-		pcap_direction_t directionToSet = directionTypeMap(config.direction);
-		ret = pcap_setdirection(pcap, directionToSet);
-		if (ret == 0)
-		{
-			if (config.direction == PCPP_IN)
-			{
-				PCPP_LOG_DEBUG("Only incoming traffics will be captured");
-			}
-			else if (config.direction == PCPP_OUT)
-			{
-				PCPP_LOG_DEBUG("Only outgoing traffics will be captured");
-			}
-			else
-			{
-				PCPP_LOG_DEBUG("Both incoming and outgoing traffics will be captured");
-			}
-		}
-		else
-		{
-			PCPP_LOG_ERROR("Failed to set direction for capturing packets, error code: '"
-			               << ret << "', error message: '" << pcap_geterr(pcap) << "'");
+			throw std::runtime_error("Cannot set immediate mode, error was: " + std::string(pcap.getLastError()));
 		}
 #endif
 
-		if (pcap)
+		if (config.timestampProvider != TimestampProvider::Host)
 		{
-			int dlt = pcap_datalink(pcap);
-			const char* dlt_name = pcap_datalink_val_to_name(dlt);
-			if (dlt_name)
-			{
-				PCPP_LOG_DEBUG("link-type " << dlt << ": " << dlt_name << " (" << pcap_datalink_val_to_description(dlt)
-				                            << ")");
-			}
-			else
-			{
-				PCPP_LOG_DEBUG("link-type " << dlt);
-			}
-
-			m_LinkType = static_cast<LinkLayerType>(dlt);
+			setTimestampProvider(pcap, config.timestampProvider);
 		}
+
+		if (config.timestampPrecision != TimestampPrecision::Microseconds)
+		{
+			setTimestampPrecision(pcap, config.timestampPrecision);
+		}
+
+		ret = pcap_activate(pcap.get());
+		if (ret != 0)
+		{
+			throw std::runtime_error("Cannot activate the device, error was: " + std::string(pcap.getLastError()));
+		}
+
+		if (config.direction != PCPP_INOUT)
+		{
+			pcap_direction_t directionToSet = directionTypeMap(config.direction);
+			ret = pcap_setdirection(pcap.get(), directionToSet);
+			if (ret != 0)
+			{
+				throw std::runtime_error("Failed to set direction for capturing packets, error was: " +
+				                         std::string(pcap.getLastError()));
+			}
+		}
+
+		switch (config.direction)
+		{
+		case PCPP_IN:
+		{
+			PCPP_LOG_DEBUG("Only incoming traffics will be captured");
+			break;
+		}
+		case PCPP_OUT:
+		{
+			PCPP_LOG_DEBUG("Only outgoing traffics will be captured");
+			break;
+		}
+		default:
+		{
+			PCPP_LOG_DEBUG("Both incoming and outgoing traffics will be captured");
+			break;
+		}
+		}
+
+		int dlt = pcap_datalink(pcap.get());
+		const char* dlt_name = pcap_datalink_val_to_name(dlt);
+		if (dlt_name)
+		{
+			PCPP_LOG_DEBUG("link-type " << dlt << ": " << dlt_name << " (" << pcap_datalink_val_to_description(dlt)
+			                            << ")");
+		}
+		else
+		{
+			PCPP_LOG_DEBUG("link-type " << dlt);
+		}
+
+		m_LinkType = static_cast<LinkLayerType>(dlt);
 		return pcap;
 	}
 
@@ -370,20 +579,36 @@ namespace pcpp
 			return true;
 		}
 
-		auto pcapDescriptor = internal::PcapHandle(doOpen(config));
+		internal::PcapHandle pcapDescriptor;
+		try
+		{
+			pcapDescriptor = doOpen(config);
+		}
+		catch (std::exception& ex)
+		{
+			PCPP_LOG_ERROR(ex.what());
+		}
+
 		internal::PcapHandle pcapSendDescriptor;
 
 		// It's not possible to have two open instances of the same NFLOG device:group
-		if (m_InterfaceDetails.name == NFLOG_IFACE)
+		if (isNflogDevice())
 		{
 			pcapSendDescriptor = nullptr;
 		}
 		else
 		{
-			pcapSendDescriptor = internal::PcapHandle(doOpen(config));
+			try
+			{
+				pcapSendDescriptor = doOpen(config);
+			}
+			catch (std::exception& ex)
+			{
+				PCPP_LOG_ERROR(ex.what());
+			}
 		}
 
-		if (pcapDescriptor == nullptr || (m_InterfaceDetails.name != NFLOG_IFACE && pcapSendDescriptor == nullptr))
+		if (pcapDescriptor == nullptr || (!isNflogDevice() && pcapSendDescriptor == nullptr))
 		{
 			m_DeviceOpened = false;
 			return false;
@@ -395,7 +620,7 @@ namespace pcpp
 		m_PcapSendDescriptor = pcapSendDescriptor.release();
 		m_DeviceOpened = true;
 
-		if (!config.usePoll)
+		if (!config.usePoll || isNflogDevice())
 		{
 			m_UsePoll = false;
 			m_PcapSelectableFd = -1;
@@ -473,13 +698,23 @@ namespace pcpp
 			return false;
 		}
 
-		m_IntervalToUpdateStats = intervalInSecondsToUpdateStats;
+		try
+		{
+			prepareCapture(true, onStatsUpdate != nullptr);
+		}
+		catch (std::exception const& ex)
+		{
+			PCPP_LOG_ERROR("Failed to prepare capture: " << ex.what());
+			return false;
+		}
 
-		m_CaptureCallbackMode = true;
-		m_cbOnPacketArrives = std::move(onPacketArrives);
-		m_cbOnPacketArrivesUserCookie = onPacketArrivesUserCookie;
+		CaptureContext context;
+		context.device = this;
+		context.callback = std::move(onPacketArrives);
+		context.userCookie = onPacketArrivesUserCookie;
 
-		m_CaptureThread = std::thread(&pcpp::PcapLiveDevice::captureThreadMain, this);
+		m_CaptureThread = std::thread(&captureThreadMain, std::ref(m_StopThread), std::ref(m_CaptureThreadStarted),
+		                              std::ref(m_PcapDescriptor), std::move(context));
 
 		// Wait thread to be start
 		// C++20 = m_CaptureThreadStarted.wait(true);
@@ -492,12 +727,16 @@ namespace pcpp
 
 		if (onStatsUpdate != nullptr && intervalInSecondsToUpdateStats > 0)
 		{
-			m_cbOnStatsUpdate = std::move(onStatsUpdate);
-			m_cbOnStatsUpdateUserCookie = onStatsUpdateUserCookie;
-			m_StatsThread = std::thread(&pcpp::PcapLiveDevice::statsThreadMain, this);
-			m_StatsThreadStarted = true;
-			PCPP_LOG_DEBUG("Successfully created stats thread for device '"
-			               << m_InterfaceDetails.name << "'. Thread id: " << m_StatsThread.get_id());
+			StatisticsUpdateContext statsContext;
+
+			statsContext.cbOnStatsUpdate = std::move(onStatsUpdate);
+			statsContext.cbOnStatsUpdateUserCookie = onStatsUpdateUserCookie;
+			statsContext.updateInterval = std::chrono::seconds(intervalInSecondsToUpdateStats);
+
+			m_StatsThread = std::thread(statsThreadMain, std::ref(m_StopThread), std::ref(m_PcapDescriptor),
+			                            std::move(statsContext));
+
+			PCPP_LOG_DEBUG("Successfully created stats thread for device '" << m_InterfaceDetails.name << "'.");
 		}
 
 		return true;
@@ -517,11 +756,25 @@ namespace pcpp
 			return false;
 		}
 
-		m_CapturedPackets = &capturedPacketsVector;
-		m_CapturedPackets->clear();
+		try
+		{
+			prepareCapture(true, false);
+		}
+		catch (const std::exception& ex)
+		{
+			PCPP_LOG_ERROR("Failed to prepare capture: " << ex.what());
+			return false;
+		}
 
-		m_CaptureCallbackMode = false;
-		m_CaptureThread = std::thread(&pcpp::PcapLiveDevice::captureThreadMain, this);
+		capturedPacketsVector.clear();
+
+		AccumulatorCaptureContext context;
+		context.device = this;
+		context.capturedPackets = &capturedPacketsVector;
+
+		m_CaptureThread = std::thread(&captureThreadMainAccumulator, std::ref(m_StopThread),
+		                              std::ref(m_CaptureThreadStarted), std::ref(m_PcapDescriptor), std::move(context));
+
 		// Wait thread to be start
 		// C++20 = m_CaptureThreadStarted.wait(true);
 		while (m_CaptureThreadStarted != true)
@@ -550,10 +803,15 @@ namespace pcpp
 			return 0;
 		}
 
-		m_cbOnPacketArrives = nullptr;
-		m_cbOnStatsUpdate = nullptr;
-		m_cbOnPacketArrivesUserCookie = nullptr;
-		m_cbOnStatsUpdateUserCookie = nullptr;
+		try
+		{
+			prepareCapture(false, false);
+		}
+		catch (const std::exception& ex)
+		{
+			PCPP_LOG_ERROR("Failed to prepare capture: " << ex.what());
+			return 0;
+		}
 
 		m_cbOnPacketArrivesBlockingMode = std::move(onPacketArrives);
 		m_cbOnPacketArrivesBlockingModeUserCookie = userCookie;
@@ -589,15 +847,16 @@ namespace pcpp
 		}
 		else
 		{
-			while (!m_StopThread &&
-			       std::chrono::duration_cast<std::chrono::milliseconds>(currentTime - startTime).count() < timeoutMs)
+			auto const timeoutTimepoint = startTime + std::chrono::milliseconds(timeoutMs);
+
+			while (!m_StopThread && currentTime < timeoutTimepoint)
 			{
 				if (m_UsePoll)
 				{
 #if !defined(_WIN32)
 					int64_t pollTimeoutMs =
-					    timeoutMs -
-					    std::chrono::duration_cast<std::chrono::milliseconds>(currentTime - startTime).count();
+					    std::chrono::duration_cast<std::chrono::milliseconds>(timeoutTimepoint - currentTime).count();
+
 					// poll will be in blocking mode if negative value
 					pollTimeoutMs = std::max(pollTimeoutMs, static_cast<int64_t>(0));
 
@@ -662,6 +921,11 @@ namespace pcpp
 		if (m_cbOnPacketArrivesBlockingMode != nullptr)
 			return;
 
+		if (m_CaptureThread.get_id() != std::thread::id{} && m_CaptureThread.get_id() == std::this_thread::get_id())
+		{
+			throw std::runtime_error("Cannot stop capture from the capture thread itself");
+		}
+
 		m_StopThread = true;
 		if (m_CaptureThreadStarted)
 		{
@@ -672,11 +936,11 @@ namespace pcpp
 			PCPP_LOG_DEBUG("Capture thread stopped for device '" << m_InterfaceDetails.name << "'");
 		}
 		PCPP_LOG_DEBUG("Capture thread stopped for device '" << m_InterfaceDetails.name << "'");
-		if (m_StatsThreadStarted)
+
+		if (m_StatsThread.joinable())
 		{
 			PCPP_LOG_DEBUG("Stopping stats thread, waiting for it to join...");
 			m_StatsThread.join();
-			m_StatsThreadStarted = false;
 			PCPP_LOG_DEBUG("Stats thread stopped for device '" << m_InterfaceDetails.name << "'");
 		}
 
@@ -690,20 +954,21 @@ namespace pcpp
 
 	void PcapLiveDevice::getStatistics(PcapStats& stats) const
 	{
-		pcap_stat pcapStats;
-		if (pcap_stats(m_PcapDescriptor.get(), &pcapStats) < 0)
+		if (!m_PcapDescriptor.getStatistics(stats))
 		{
 			PCPP_LOG_ERROR("Error getting statistics from live device '" << m_InterfaceDetails.name << "'");
 		}
-
-		stats.packetsRecv = pcapStats.ps_recv;
-		stats.packetsDrop = pcapStats.ps_drop;
-		stats.packetsDropByInterface = pcapStats.ps_ifdrop;
 	}
 
 	bool PcapLiveDevice::doMtuCheck(int packetPayloadLength) const
 	{
-		if (packetPayloadLength > static_cast<int>(m_DeviceMtu))
+		if (packetPayloadLength < 0)
+		{
+			PCPP_LOG_ERROR("Payload length [" << packetPayloadLength << "] is negative");
+			return false;
+		}
+
+		if (!isPayloadWithinMtu(packetPayloadLength))
 		{
 			PCPP_LOG_ERROR("Payload length [" << packetPayloadLength << "] is larger than device MTU [" << m_DeviceMtu
 			                                  << "]");
@@ -712,35 +977,145 @@ namespace pcpp
 		return true;
 	}
 
+	bool PcapLiveDevice::isPayloadWithinMtu(size_t packetPayloadLength) const
+	{
+		return packetPayloadLength <= static_cast<size_t>(m_DeviceMtu);
+	}
+
+	bool PcapLiveDevice::isPayloadWithinMtu(Packet const& packet, bool allowUnknownLength,
+	                                        size_t* outPayloadLength) const
+	{
+		size_t packetPayloadLength = 0;
+		switch (packet.getFirstLayer()->getOsiModelLayer())
+		{
+		case pcpp::OsiModelDataLinkLayer:
+			packetPayloadLength = packet.getFirstLayer()->getLayerPayloadSize();
+			break;
+		case pcpp::OsiModelNetworkLayer:
+			packetPayloadLength = packet.getFirstLayer()->getDataLen();
+			break;
+		default:
+		{
+			// If the packet length is unknown, the MTU check is skipped.
+			// In such cases the output payload length is set to the maximum size and the return value is the
+			// allowUnknownLength value.
+			if (outPayloadLength != nullptr)
+			{
+				*outPayloadLength = (std::numeric_limits<size_t>::max)();
+			}
+			return allowUnknownLength;
+		}
+		}
+
+		if (outPayloadLength != nullptr)
+		{
+			*outPayloadLength = packetPayloadLength;
+		}
+		return isPayloadWithinMtu(packetPayloadLength);
+	}
+
+	bool PcapLiveDevice::isPayloadWithinMtu(RawPacket const& rawPacket, bool allowUnknownLength,
+	                                        size_t* outPayloadLength) const
+	{
+		// Const cast because Packet requires a non-const RawPacket pointer
+		// and we don't modify the RawPacket in this function.
+		return isPayloadWithinMtu(Packet(const_cast<RawPacket*>(&rawPacket), OsiModelDataLinkLayer), allowUnknownLength,
+		                          outPayloadLength);
+	}
+
+	bool PcapLiveDevice::isPayloadWithinMtu(uint8_t const* packetData, size_t packetLen, LinkLayerType linkType,
+	                                        bool allowUnknown, size_t* outPayloadLength) const
+	{
+		timeval time;
+		gettimeofday(&time, nullptr);
+		return isPayloadWithinMtu(RawPacket(packetData, packetLen, time, false, linkType), allowUnknown,
+		                          outPayloadLength);
+	}
+
+	bool PcapLiveDevice::sendPacket(Packet const& packet, bool checkMtu)
+	{
+		if (checkMtu)
+		{
+			size_t packetPayloadLength = 0;
+			// Unknown length is allowed due to legacy behavior of this function
+			if (!isPayloadWithinMtu(packet, true, &packetPayloadLength))
+			{
+				PCPP_LOG_ERROR("Packet payload length [" << packetPayloadLength << "] is larger than device MTU ["
+				                                         << m_DeviceMtu << "]");
+				return false;
+			}
+		}
+
+		return sendPacketUnchecked(*packet.getRawPacketReadOnly());
+	}
+
 	bool PcapLiveDevice::sendPacket(RawPacket const& rawPacket, bool checkMtu)
 	{
 		if (checkMtu)
 		{
-			RawPacket* rPacket = const_cast<RawPacket*>(&rawPacket);
-			Packet parsedPacket = Packet(rPacket, OsiModelDataLinkLayer);
-			return sendPacket(&parsedPacket, true);
+			size_t packetPayloadLength = 0;
+			// Unknown length is allowed due to legacy behavior of this function
+			if (!isPayloadWithinMtu(rawPacket, true, &packetPayloadLength))
+			{
+				PCPP_LOG_ERROR("Packet payload length [" << packetPayloadLength << "] is larger than device MTU ["
+				                                         << m_DeviceMtu << "]");
+				return false;
+			}
 		}
-		// Send packet without Mtu check
-		return sendPacket(rawPacket.getRawData(), rawPacket.getRawDataLen());
+
+		return sendPacketUnchecked(rawPacket);
 	}
 
 	bool PcapLiveDevice::sendPacket(const uint8_t* packetData, int packetDataLength, int packetPayloadLength)
 	{
-		return doMtuCheck(packetPayloadLength) && sendPacket(packetData, packetDataLength);
+		if (packetDataLength < 0)
+		{
+			PCPP_LOG_ERROR("Packet data length is negative: " << packetDataLength);
+			return false;
+		}
+
+		if (packetPayloadLength < 0)
+		{
+			PCPP_LOG_ERROR("Payload length is negative: " << packetPayloadLength);
+			return false;
+		}
+
+		if (!isPayloadWithinMtu(packetPayloadLength))
+		{
+			PCPP_LOG_ERROR("Packet payload length [" << packetPayloadLength << "] is larger than device MTU ["
+			                                         << m_DeviceMtu << "]");
+			return false;
+		}
+
+		return sendPacketUnchecked(packetData, packetDataLength);
 	}
 
 	bool PcapLiveDevice::sendPacket(const uint8_t* packetData, int packetDataLength, bool checkMtu,
 	                                pcpp::LinkLayerType linkType)
 	{
-		if (checkMtu)
+		if (packetDataLength < 0)
 		{
-			timeval time;
-			gettimeofday(&time, nullptr);
-			pcpp::RawPacket rawPacket(packetData, packetDataLength, time, false, linkType);
-			Packet parsedPacket = Packet(&rawPacket, pcpp::OsiModelDataLinkLayer);
-			return sendPacket(&parsedPacket, true);
+			PCPP_LOG_ERROR("Packet data length is negative: " << packetDataLength);
+			return false;
 		}
 
+		if (checkMtu)
+		{
+			size_t packetPayloadLength = 0;
+			// Unknown length is allowed due to legacy behavior of this function
+			if (!isPayloadWithinMtu(packetData, packetDataLength, linkType, true, &packetPayloadLength))
+			{
+				PCPP_LOG_ERROR("Packet payload length [" << packetPayloadLength << "] is larger than device MTU ["
+				                                         << m_DeviceMtu << "]");
+				return false;
+			}
+		}
+
+		return sendPacketUnchecked(packetData, packetDataLength);
+	}
+
+	bool PcapLiveDevice::sendPacketUnchecked(uint8_t const* packetData, int packetDataLength)
+	{
 		if (!m_DeviceOpened)
 		{
 			PCPP_LOG_ERROR("Device '" << m_InterfaceDetails.name << "' not opened!");
@@ -763,67 +1138,41 @@ namespace pcpp
 		return true;
 	}
 
-	bool PcapLiveDevice::sendPacket(Packet* packet, bool checkMtu)
+	namespace
 	{
-		RawPacket* rawPacket = packet->getRawPacket();
-		if (checkMtu)
+		template <typename It, typename Func> int sendPacketsLoop(It begin, It end, Func sendFunc)
 		{
-			int packetPayloadLength = 0;
-			switch (packet->getFirstLayer()->getOsiModelLayer())
+			int packetsSent = 0;
+			size_t totalPackets = std::distance(begin, end);
+
+			for (It iter = begin; iter != end; ++iter)
 			{
-			case (pcpp::OsiModelDataLinkLayer):
-				packetPayloadLength = static_cast<int>(packet->getFirstLayer()->getLayerPayloadSize());
-				break;
-			case (pcpp::OsiModelNetworkLayer):
-				packetPayloadLength = static_cast<int>(packet->getFirstLayer()->getDataLen());
-				break;
-			default:
-				// if packet layer is not known, do not perform MTU check.
-				return sendPacket(*rawPacket, false);
+				if (sendFunc(*iter))
+					packetsSent++;
 			}
-			return doMtuCheck(packetPayloadLength) && sendPacket(*rawPacket, false);
+
+			PCPP_LOG_DEBUG(packetsSent << " packets sent successfully. " << totalPackets - packetsSent
+			                           << " packets not sent");
+			return packetsSent;
 		}
-		return sendPacket(*rawPacket, false);
-	}
+	}  // namespace
 
 	int PcapLiveDevice::sendPackets(RawPacket* rawPacketsArr, int arrLength, bool checkMtu)
 	{
-		int packetsSent = 0;
-		for (int i = 0; i < arrLength; i++)
-		{
-			if (sendPacket(rawPacketsArr[i], checkMtu))
-				packetsSent++;
-		}
-
-		PCPP_LOG_DEBUG(packetsSent << " packets sent successfully. " << arrLength - packetsSent << " packets not sent");
-		return packetsSent;
+		return sendPacketsLoop(rawPacketsArr, rawPacketsArr + arrLength,
+		                       [this, checkMtu](RawPacket const& packet) { return sendPacket(packet, checkMtu); });
 	}
 
 	int PcapLiveDevice::sendPackets(Packet** packetsArr, int arrLength, bool checkMtu)
 	{
-		int packetsSent = 0;
-		for (int i = 0; i < arrLength; i++)
-		{
-			if (sendPacket(packetsArr[i], checkMtu))
-				packetsSent++;
-		}
-
-		PCPP_LOG_DEBUG(packetsSent << " packets sent successfully. " << arrLength - packetsSent << " packets not sent");
-		return packetsSent;
+		return sendPacketsLoop(packetsArr, packetsArr + arrLength,
+		                       [this, checkMtu](Packet* packet) { return sendPacket(*packet, checkMtu); });
 	}
 
 	int PcapLiveDevice::sendPackets(const RawPacketVector& rawPackets, bool checkMtu)
 	{
-		int packetsSent = 0;
-		for (RawPacketVector::ConstVectorIterator iter = rawPackets.begin(); iter != rawPackets.end(); iter++)
-		{
-			if (sendPacket(**iter, checkMtu))
-				packetsSent++;
-		}
-
-		PCPP_LOG_DEBUG(packetsSent << " packets sent successfully. " << (rawPackets.size() - packetsSent)
-		                           << " packets not sent");
-		return packetsSent;
+		return sendPacketsLoop(rawPackets.begin(), rawPackets.end(),
+		                       [this, checkMtu](RawPacket const* packet) { return sendPacket(*packet, checkMtu); });
 	}
 
 	void PcapLiveDevice::setDeviceMtu()
@@ -1046,6 +1395,7 @@ namespace pcpp
 					}
 					catch (const std::exception& e)
 					{
+						(void)e;  // Suppress the unreferenced local variable warning when PCPP_LOG_ERROR is disabled
 						PCPP_LOG_ERROR("Error retrieving default gateway address: " << e.what());
 					}
 					break;
@@ -1217,6 +1567,11 @@ namespace pcpp
 	const std::vector<IPv4Address>& PcapLiveDevice::getDnsServers() const
 	{
 		return PcapLiveDeviceList::getInstance().getDnsServers();
+	}
+
+	bool PcapLiveDevice::isNflogDevice() const
+	{
+		return m_InterfaceDetails.name == NFLOG_IFACE;
 	}
 
 	PcapLiveDevice::~PcapLiveDevice()

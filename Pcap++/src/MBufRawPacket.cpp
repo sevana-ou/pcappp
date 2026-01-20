@@ -324,18 +324,15 @@ namespace pcpp
 
 	void MBufRawPacket::setMBuf(struct rte_mbuf* mBuf, timespec timestamp)
 	{
-		if (m_MBuf != nullptr && m_FreeMbuf)
-			rte_pktmbuf_free(m_MBuf);
-
 		if (mBuf == nullptr)
 		{
 			PCPP_LOG_ERROR("mbuf to set is nullptr");
 			return;
 		}
 
-		m_MBuf = mBuf;
 		RawPacket::setRawData(rte_pktmbuf_mtod(mBuf, const uint8_t*), rte_pktmbuf_pkt_len(mBuf), timestamp,
 		                      LINKTYPE_ETHERNET);
+		m_MBuf = mBuf;
 	}
 
 }  // namespace pcpp

@@ -39,7 +39,7 @@ namespace pcpp
 	{
 		uint8_t* ptr = m_Data + sizeof(gre_basic_header);
 
-		gre_basic_header* header = (gre_basic_header*)m_Data;
+		auto* header = reinterpret_cast<gre_basic_header*>(m_Data);
 
 		constexpr int numGreField = 4;
 		for (int curFieldAsInt = static_cast<int>(GreChecksumOrRouting); curFieldAsInt < numGreField; ++curFieldAsInt)
@@ -221,7 +221,9 @@ namespace pcpp
 			m_NextLayer = new MplsLayer(payload, payloadLen, this, m_Packet);
 			break;
 		case PCPP_ETHERTYPE_PPP:
-			m_NextLayer = new PPP_PPTPLayer(payload, payloadLen, this, m_Packet);
+			m_NextLayer = PPP_PPTPLayer::isDataValid(payload, payloadLen)
+			                  ? static_cast<Layer*>(new PPP_PPTPLayer(payload, payloadLen, this, m_Packet))
+			                  : static_cast<Layer*>(new PayloadLayer(payload, payloadLen, this, m_Packet));
 			break;
 		case PCPP_ETHERTYPE_ETHBRIDGE:
 			if (EthLayer::isDataValid(payload, payloadLen))

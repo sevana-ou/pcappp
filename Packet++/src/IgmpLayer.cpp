@@ -7,10 +7,7 @@
 
 namespace pcpp
 {
-
-	/*************
-	 * IgmpLayer
-	 *************/
+	// -------- Class IgmpLayer -----------------
 
 	IgmpLayer::IgmpLayer(IgmpType type, const IPv4Address& groupAddr, uint8_t maxResponseTime, ProtocolType igmpVer)
 	{
@@ -91,7 +88,7 @@ namespace pcpp
 	uint16_t IgmpLayer::calculateChecksum()
 	{
 		ScalarBuffer<uint16_t> buffer;
-		buffer.buffer = (uint16_t*)getIgmpHeader();
+		buffer.buffer = reinterpret_cast<uint16_t*>(getIgmpHeader());
 		buffer.len = getHeaderLen();
 		return computeChecksum(&buffer, 1);
 	}
@@ -179,9 +176,7 @@ namespace pcpp
 		return result;
 	}
 
-	/*************
-	 * IgmpV1Layer
-	 *************/
+	// -------- Class IgmpV1Layer -----------------
 
 	void IgmpV1Layer::computeCalculateFields()
 	{
@@ -191,9 +186,7 @@ namespace pcpp
 		hdr->maxResponseTime = 0;
 	}
 
-	/*************
-	 * IgmpV2Layer
-	 *************/
+	// -------- Class IgmpV2Layer -----------------
 
 	void IgmpV2Layer::computeCalculateFields()
 	{
@@ -202,9 +195,7 @@ namespace pcpp
 		hdr->checksum = htobe16(calculateChecksum());
 	}
 
-	/******************
-	 * IgmpV3QueryLayer
-	 ******************/
+	// -------- Class IgmpV3QueryLayer -----------------
 
 	IgmpV3QueryLayer::IgmpV3QueryLayer(uint8_t* data, size_t dataLen, Layer* prevLayer, Packet* packet)
 	    : IgmpLayer(data, dataLen, prevLayer, packet, IGMPv3)
@@ -233,7 +224,7 @@ namespace pcpp
 			return IPv4Address();
 
 		uint8_t* ptr = m_Data + ptrOffset;
-		return IPv4Address(*(uint32_t*)ptr);
+		return IPv4Address(*reinterpret_cast<uint32_t*>(ptr));
 	}
 
 	size_t IgmpV3QueryLayer::getHeaderLen() const
@@ -265,7 +256,7 @@ namespace pcpp
 	{
 		uint16_t sourceAddrCount = getSourceAddressCount();
 
-		if (index < 0 || index > (int)sourceAddrCount)
+		if (index < 0 || index > static_cast<int>(sourceAddrCount))
 		{
 			PCPP_LOG_ERROR("Cannot add source address at index " << index << ", index is out of bounds");
 			return false;
@@ -295,7 +286,7 @@ namespace pcpp
 	{
 		uint16_t sourceAddrCount = getSourceAddressCount();
 
-		if (index < 0 || index > (int)sourceAddrCount - 1)
+		if (index < 0 || index > static_cast<int>(sourceAddrCount) - 1)
 		{
 			PCPP_LOG_ERROR("Cannot remove source address at index " << index << ", index is out of bounds");
 			return false;
@@ -335,9 +326,7 @@ namespace pcpp
 		return true;
 	}
 
-	/*******************
-	 * IgmpV3ReportLayer
-	 *******************/
+	// -------- Class IgmpV3ReportLayer -----------------
 
 	uint16_t IgmpV3ReportLayer::getGroupRecordCount() const
 	{
@@ -359,11 +348,13 @@ namespace pcpp
 		if (groupRecord == nullptr)
 			return nullptr;
 
-		// prev group was the last group
-		if ((uint8_t*)groupRecord + groupRecord->getRecordLen() - m_Data >= (int)getHeaderLen())
+		uint8_t* nextGroupRecordBegin = reinterpret_cast<uint8_t*>(groupRecord) + groupRecord->getRecordLen();
+		if (std::distance(m_Data, nextGroupRecordBegin) >= static_cast<std::ptrdiff_t>(getHeaderLen()))
+		{
 			return nullptr;
+		}
 
-		igmpv3_group_record* nextGroup = (igmpv3_group_record*)((uint8_t*)groupRecord + groupRecord->getRecordLen());
+		igmpv3_group_record* nextGroup = reinterpret_cast<igmpv3_group_record*>(nextGroupRecordBegin);
 
 		return nextGroup;
 	}
@@ -379,7 +370,7 @@ namespace pcpp
 	                                                         const std::vector<IPv4Address>& sourceAddresses,
 	                                                         int offset)
 	{
-		if (offset > (int)getHeaderLen())
+		if (offset > static_cast<int>(getHeaderLen()))
 		{
 			PCPP_LOG_ERROR("Cannot add group record, offset is out of layer bounds");
 			return nullptr;
@@ -414,13 +405,13 @@ namespace pcpp
 
 		getReportHeader()->numOfGroupRecords = htobe16(getGroupRecordCount() + 1);
 
-		return (igmpv3_group_record*)(m_Data + offset);
+		return reinterpret_cast<igmpv3_group_record*>(m_Data + offset);
 	}
 
 	igmpv3_group_record* IgmpV3ReportLayer::addGroupRecord(uint8_t recordType, const IPv4Address& multicastAddress,
 	                                                       const std::vector<IPv4Address>& sourceAddresses)
 	{
-		return addGroupRecordAt(recordType, multicastAddress, sourceAddresses, (int)getHeaderLen());
+		return addGroupRecordAt(recordType, multicastAddress, sourceAddresses, static_cast<int>(getHeaderLen()));
 	}
 
 	igmpv3_group_record* IgmpV3ReportLayer::addGroupRecordAtIndex(uint8_t recordType,
@@ -505,9 +496,7 @@ namespace pcpp
 		return true;
 	}
 
-	/*********************
-	 * igmpv3_group_record
-	 *********************/
+	// -------- Struct igmpv3_group_record -----------------
 
 	uint16_t igmpv3_group_record::getSourceAddressCount() const
 	{
@@ -522,7 +511,7 @@ namespace pcpp
 
 		int offset = index * sizeof(uint32_t);
 		const uint8_t* ptr = sourceAddresses + offset;
-		return IPv4Address(*(uint32_t*)ptr);
+		return IPv4Address(*reinterpret_cast<const uint32_t*>(ptr));
 	}
 
 	size_t igmpv3_group_record::getRecordLen() const
@@ -532,5 +521,4 @@ namespace pcpp
 		int headerLen = numOfRecords * sizeof(uint32_t) + sizeof(igmpv3_group_record);
 		return (size_t)headerLen;
 	}
-
 }  // namespace pcpp

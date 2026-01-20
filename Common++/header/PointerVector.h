@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstddef>
-#include <stdio.h>
-#include <stdint.h>
+#include <cstdio>
+#include <cstdint>
 #include <stdexcept>
 #include <vector>
 #include <memory>
@@ -25,13 +25,13 @@ namespace pcpp
 		{
 			std::unique_ptr<T> operator()(const T& obj) const
 			{
-				return std::unique_ptr<T>(new T(obj));
+				return std::make_unique<T>(obj);
 			}
 		};
 
 		/// @brief A specialization of Copier to facilitate the safe copying of polymorphic objects via clone() method.
 		/// @tparam T The type of object to copy.
-		template <class T> struct Copier<T, typename std::enable_if<std::is_polymorphic<T>::value>::type>
+		template <class T> struct Copier<T, std::enable_if_t<std::is_polymorphic<T>::value>>
 		{
 			std::unique_ptr<T> operator()(const T& obj) const
 			{
@@ -46,7 +46,7 @@ namespace pcpp
 	/// vector, the element responsibility moves to the vector, meaning the PointerVector will free the object once it's
 	/// removed from the vector This class wraps std::vector and adds the capability of freeing objects once they're
 	/// removed from it
-	template <typename T> class PointerVector
+	template <typename T, typename Deleter = std::default_delete<T>> class PointerVector
 	{
 	public:
 		/// Iterator object that is used for iterating all elements in the vector
@@ -56,8 +56,7 @@ namespace pcpp
 		using ConstVectorIterator = typename std::vector<T*>::const_iterator;
 
 		/// A constructor that create an empty instance of this object
-		PointerVector()
-		{}
+		PointerVector() = default;
 
 		/// Copies the vector along with all elements inside it.
 		/// All elements inside the copied vector are duplicates and the originals remain unchanged.
@@ -86,6 +85,12 @@ namespace pcpp
 		/// @return A reference to the current object.
 		PointerVector& operator=(const PointerVector& other)
 		{
+			// Self-assignment check.
+			if (this == &other)
+			{
+				return *this;
+			}
+
 			// Saves a copy of the old pointer to defer cleanup.
 			auto oldValues = m_Vector;
 			try
@@ -109,6 +114,11 @@ namespace pcpp
 		/// @return A reference to the current object.
 		PointerVector& operator=(PointerVector&& other) noexcept
 		{
+			if (this == &other)
+			{
+				return *this;
+			}
+
 			// Releases all current elements.
 			clear();
 			// Moves the elements of the other vector.
@@ -148,7 +158,7 @@ namespace pcpp
 			{
 				if (freeElementOnError)
 				{
-					delete element;
+					Deleter{}(element);
 				}
 				throw;
 			}
@@ -207,26 +217,30 @@ namespace pcpp
 			return m_Vector.size();
 		}
 
-		/// @return A pointer of the first element in the vector
-		T* front()
+		/// @brief Get the current capacity of the vector.
+		/// @return The number of elements that can be held in the vector without requiring a reallocation.
+		size_t capacity() const
 		{
-			return m_Vector.front();
+			return m_Vector.capacity();
 		}
 
-		/// @return A pointer to the first element in the vector
-		T const* front() const
+		/// @brief Reserve storage for the vector.
+		/// @param[in] size The number of elements to reserve space for.
+		/// @remarks This method ensures that the vector can hold at least the specified number of elements
+		/// without requiring a reallocation.
+		void reserve(size_t size)
+		{
+			m_Vector.reserve(size);
+		}
+
+		/// @return A pointer of the first element in the vector
+		T* front() const
 		{
 			return m_Vector.front();
 		}
 
 		/// @return A pointer to the last element in the vector
-		T* back()
-		{
-			return m_Vector.back();
-		}
-
-		/// @return A pointer to the last element in the vector.
-		T const* back() const
+		T* back() const
 		{
 			return m_Vector.back();
 		}
@@ -237,8 +251,22 @@ namespace pcpp
 		/// function call
 		VectorIterator erase(VectorIterator position)
 		{
-			delete (*position);
+			Deleter{}(*position);
 			return m_Vector.erase(position);
+		}
+
+		/// Removes a range of elements from the vector and frees them.
+		/// @param[in] first An iterator pointing to the first element in the range to erase.
+		/// @param[in] last An iterator pointing to one past the last element in the range to erase.
+		/// @return An iterator pointing to the new location of the element that followed the last element erased by the
+		/// function call.
+		VectorIterator erase(ConstVectorIterator first, ConstVectorIterator last)
+		{
+			for (auto iter = first; iter != last; ++iter)
+			{
+				Deleter{}(*iter);
+			}
+			return m_Vector.erase(first, last);
 		}
 
 		/// Remove an element from the vector without freeing it
@@ -277,7 +305,7 @@ namespace pcpp
 		/// Removes an element from the vector and transfers ownership to the returned unique pointer.
 		/// @param[in] position An iterator pointing to the element to detach.
 		/// @return An unique pointer that holds ownership of the detached element.
-		std::unique_ptr<T> getAndDetach(VectorIterator const& position)
+		std::unique_ptr<T> getAndDetach(const VectorIterator& position)
 		{
 			std::unique_ptr<T> result(*position);
 			m_Vector.erase(position);
@@ -287,24 +315,22 @@ namespace pcpp
 		/// Return a pointer to the element in a certain index
 		/// @param[in] index The index to retrieve the element from
 		/// @return The element at the specified position in the vector
-		T* at(int index)
+		T* at(int index) const
 		{
 			return m_Vector.at(index);
 		}
 
-		/// Return a const pointer to the element in a certain index
-		/// @param[in] index The index to retrieve the element from
-		/// @return The element at the specified position in the vector
-		const T* at(int index) const
+		/// @return A pointer to the underlying array serving as the vector’s storage
+		T** data()
 		{
-			return m_Vector.at(index);
+			return m_Vector.data();
 		}
 
 	private:
 		/// Performs a copy of the vector along with its elements.
 		/// The caller is responsible of freeing the copied elements.
 		/// @return A vector of pointers to the newly copied elements.
-		static std::vector<T*> deepCopyUnsafe(std::vector<T*> const& origin)
+		static std::vector<T*> deepCopyUnsafe(const std::vector<T*>& origin)
 		{
 			std::vector<T*> copyVec;
 			// Allocate the vector initially to ensure no exceptions are thrown during push_back.
@@ -321,10 +347,7 @@ namespace pcpp
 			}
 			catch (const std::exception&)
 			{
-				for (auto obj : copyVec)
-				{
-					delete obj;
-				}
+				freeVectorUnsafe(copyVec);
 				throw;
 			}
 
@@ -335,11 +358,11 @@ namespace pcpp
 		/// Calling this function with non-heap allocated pointers is UB.
 		/// @param[in] origin The vector of elements to free.
 		/// @remarks The vector's contents are not cleared and will point to invalid locations in memory.
-		static void freeVectorUnsafe(std::vector<T*> const& origin)
+		static void freeVectorUnsafe(const std::vector<T*>& origin)
 		{
 			for (auto& obj : origin)
 			{
-				delete obj;
+				Deleter{}(obj);
 			}
 		}
 

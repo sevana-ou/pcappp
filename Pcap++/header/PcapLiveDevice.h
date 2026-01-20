@@ -2,12 +2,10 @@
 
 #include <atomic>
 #include <vector>
-#include <string.h>
 #include <thread>
 #include <functional>
 
 #include "IpAddress.h"
-#include "Packet.h"
 #include "PcapDevice.h"
 
 // forward declarations for structs and typedefs that are defined in pcap.h
@@ -84,6 +82,8 @@ namespace pcpp
 			bool isLoopback;
 		};
 
+		bool m_DeviceOpened = false;
+
 		// This is a second descriptor for the same device. It is needed because of a bug
 		// that occurs in libpcap on Linux (on Windows using WinPcap/Npcap it works well):
 		// It's impossible to capture packets sent by the same descriptor
@@ -97,22 +97,14 @@ namespace pcpp
 		IPv4Address m_DefaultGateway;
 		std::thread m_CaptureThread;
 		std::thread m_StatsThread;
-		bool m_StatsThreadStarted;
 
 		// Should be set to true by the Caller for the Callee
 		std::atomic<bool> m_StopThread;
 		// Should be set to true by the Callee for the Caller
 		std::atomic<bool> m_CaptureThreadStarted;
 
-		OnPacketArrivesCallback m_cbOnPacketArrives;
-		void* m_cbOnPacketArrivesUserCookie;
-		OnStatsUpdateCallback m_cbOnStatsUpdate;
-		void* m_cbOnStatsUpdateUserCookie;
 		OnPacketArrivesStopBlocking m_cbOnPacketArrivesBlockingMode;
 		void* m_cbOnPacketArrivesBlockingModeUserCookie;
-		int m_IntervalToUpdateStats;
-		RawPacketVector* m_CapturedPackets;
-		bool m_CaptureCallbackMode;
 		LinkLayerType m_LinkType;
 		bool m_UsePoll;
 
@@ -128,12 +120,6 @@ namespace pcpp
 		void setDeviceMacAddress();
 		void setDefaultGateway();
 
-		// threads
-		void captureThreadMain();
-		void statsThreadMain();
-
-		static void onPacketArrives(uint8_t* user, const struct pcap_pkthdr* pkthdr, const uint8_t* packet);
-		static void onPacketArrivesNoCallback(uint8_t* user, const struct pcap_pkthdr* pkthdr, const uint8_t* packet);
 		static void onPacketArrivesBlockingMode(uint8_t* user, const struct pcap_pkthdr* pkthdr, const uint8_t* packet);
 
 	public:
@@ -167,6 +153,34 @@ namespace pcpp
 			PCPP_IN,
 			/// Only capture outgoing traffics
 			PCPP_OUT
+		};
+
+		/// Set which source provides timestamps associated to each captured packet
+		/// (you can read more here: <https://www.tcpdump.org/manpages/pcap-tstamp.7.html>)
+		enum class TimestampProvider
+		{
+			/// host-provided, unknown characteristics, default
+			Host = 0,
+			/// host-provided, low precision, synced with the system clock
+			HostLowPrecision,
+			/// host-provided, high precision, synced with the system clock
+			HostHighPrecision,
+			/// device-provided, synced with the system clock
+			Adapter,
+			/// device-provided, not synced with the system clock
+			AdapterUnsynced,
+			/// host-provided, high precision, not synced with the system clock
+			HostHighPrecisionUnsynced
+		};
+
+		/// Set the precision of timestamps associated to each captured packet
+		/// (you can read more here: <https://www.tcpdump.org/manpages/pcap-tstamp.7.html>)
+		enum class TimestampPrecision
+		{
+			/// use timestamps with microsecond precision, default
+			Microseconds = 0,
+			/// use timestamps with nanosecond precision
+			Nanoseconds,
 		};
 
 		/// @struct DeviceConfiguration
@@ -208,6 +222,14 @@ namespace pcpp
 			/// In Unix-like system, use poll() for blocking mode.
 			bool usePoll;
 
+			/// Set which timestamp provider is used.
+			/// Depending on the capture device and the software on the host, different types of time stamp can be used
+			TimestampProvider timestampProvider;
+
+			/// Set which timestamp precision is used.
+			/// Depending on the capture device and the software on the host, different precision can be used
+			TimestampPrecision timestampPrecision;
+
 			/// A c'tor for this struct
 			/// @param[in] mode The mode to open the device: promiscuous or non-promiscuous. Default value is
 			/// promiscuous
@@ -224,9 +246,15 @@ namespace pcpp
 			/// @param[in] nflogGroup NFLOG group for NFLOG devices. Default value is 0.
 			/// @param[in] usePoll use `poll()` when capturing packets in blocking more (`startCaptureBlockingMode()`)
 			/// on Unix-like system. Default value is false.
+			/// @param[in] timestampProvider The source (host or hardware adapter) that provides the timestamp
+			/// for each packet (not all platforms support this). Default provider is Host.
+			/// @param[in] timestampPrecision The timestamp precision (not all platforms support this).
+			/// Default precision is Microseconds.
 			explicit DeviceConfiguration(DeviceMode mode = Promiscuous, int packetBufferTimeoutMs = 0,
 			                             int packetBufferSize = 0, PcapDirection direction = PCPP_INOUT,
-			                             int snapshotLength = 0, unsigned int nflogGroup = 0, bool usePoll = false)
+			                             int snapshotLength = 0, unsigned int nflogGroup = 0, bool usePoll = false,
+			                             TimestampProvider timestampProvider = TimestampProvider::Host,
+			                             TimestampPrecision timestampPrecision = TimestampPrecision::Microseconds)
 			{
 				this->mode = mode;
 				this->packetBufferTimeoutMs = packetBufferTimeoutMs;
@@ -235,6 +263,8 @@ namespace pcpp
 				this->snapshotLength = snapshotLength;
 				this->nflogGroup = nflogGroup;
 				this->usePoll = usePoll;
+				this->timestampProvider = timestampProvider;
+				this->timestampPrecision = timestampPrecision;
 			}
 		};
 
@@ -327,6 +357,7 @@ namespace pcpp
 		/// - Capture is already running
 		/// - Device is not opened
 		/// - Capture thread could not be created
+		/// @remarks This method is planned for conversion to non-virtual in the future, so it should not be overridden.
 		virtual bool startCapture(OnPacketArrivesCallback onPacketArrives, void* onPacketArrivesUserCookie);
 
 		/// Start capturing packets on this network interface (device) with periodic stats collection. Each time a
@@ -351,6 +382,7 @@ namespace pcpp
 		/// - Device is not opened
 		/// - Capture thread could not be created
 		/// - Stats collection thread could not be created
+		/// @remarks This method is planned for conversion to non-virtual in the future, so it should not be overridden.
 		virtual bool startCapture(OnPacketArrivesCallback onPacketArrives, void* onPacketArrivesUserCookie,
 		                          int intervalInSecondsToUpdateStats, OnStatsUpdateCallback onStatsUpdate,
 		                          void* onStatsUpdateUserCookie);
@@ -371,6 +403,7 @@ namespace pcpp
 		/// - Capture is already running
 		/// - Device is not opened
 		/// - Stats collection thread could not be created
+		/// @remarks This method is planned for conversion to non-virtual in the future, so it should not be overridden.
 		virtual bool startCapture(int intervalInSecondsToUpdateStats, OnStatsUpdateCallback onStatsUpdate,
 		                          void* onStatsUpdateUserCookie);
 
@@ -387,6 +420,7 @@ namespace pcpp
 		/// - Capture is already running
 		/// - Device is not opened
 		/// - Capture thread could not be created
+		/// @remarks This method is planned for conversion to non-virtual in the future, so it should not be overridden.
 		virtual bool startCapture(RawPacketVector& capturedPacketsVector);
 
 		/// Start capturing packets on this network interface (device) in blocking mode, meaning this method blocks and
@@ -412,11 +446,13 @@ namespace pcpp
 		/// occurred (such as device not open etc.). When returning 0 an appropriate error message is printed to log
 		/// @note On Unix-like systems, enabling the `usePoll` option in `DeviceConfiguration` prevents the method from
 		/// blocking indefinitely when no packets are available, even if a timeout is set.
+		/// @remarks This method is planned for conversion to non-virtual in the future, so it should not be overridden.
 		virtual int startCaptureBlockingMode(OnPacketArrivesStopBlocking onPacketArrives, void* userCookie,
 		                                     const double timeout);
 
 		/// Stop a currently running packet capture. This method terminates gracefully both packet capture thread and
 		/// periodic stats collection thread (both if exist)
+		/// @remarks This method should not be called from the onPacketArrives callback, as it will cause a deadlock.
 		void stopCapture();
 
 		/// Check if a capture thread is running
@@ -427,6 +463,39 @@ namespace pcpp
 		/// @param[in] packetPayloadLength The length of the IP layer of the packet
 		/// @return True if the packetPayloadLength is less than or equal to the device MTU
 		bool doMtuCheck(int packetPayloadLength) const;
+
+		/// Send a parsed Packet to the network
+		/// @param[in] packet A pointer to the packet to send. This method treats the packet as read-only, it doesn't
+		/// change anything in it
+		/// @param[in] checkMtu Whether the length of the packet's payload should be checked against the MTU. Default
+		/// value is true, since the packet being passed in has already been parsed, so checking the MTU does not incur
+		/// significant processing overhead.
+		/// @return True if packet was sent successfully. False will be returned in the following cases (relevant log
+		/// error is printed in any case):
+		/// - Device is not opened
+		/// - Packet length is 0
+		/// - Packet length is larger than device MTU and checkMtu is true
+		/// - Packet could not be sent due to some error in libpcap/WinPcap/Npcap
+		/// @deprecated This method is deprecated. Use sendPacket(Packet const& packet, bool checkMtu) instead.
+		PCPP_DEPRECATED("This method is deprecated. Use sendPacket(Packet const& packet, bool checkMtu) instead")
+		bool sendPacket(Packet* packet, bool checkMtu = true)
+		{
+			return sendPacket(*packet, checkMtu);
+		}
+
+		/// Send a parsed Packet to the network
+		/// @param[in] packet A reference to the packet to send. This method treats the packet as read-only, it doesn't
+		/// change anything in it
+		/// @param[in] checkMtu Whether the length of the packet's payload should be checked against the MTU. Default
+		/// value is true, since the packet being passed in has already been parsed, so checking the MTU does not incur
+		/// significant processing overhead.
+		/// @return True if packet was sent successfully. False will be returned in the following cases (relevant log
+		/// error is printed in any case):
+		/// - Device is not opened
+		/// - Packet length is 0
+		/// - Packet length is larger than device MTU and checkMtu is true
+		/// - Packet could not be sent due to some error in libpcap/WinPcap/Npcap
+		bool sendPacket(Packet const& packet, bool checkMtu = true);
 
 		/// Send a RawPacket to the network
 		/// @param[in] rawPacket A reference to the raw packet to send. This method treats the raw packet as read-only,
@@ -476,20 +545,6 @@ namespace pcpp
 		/// - Packet could not be sent due to some error in libpcap/WinPcap/Npcap
 		bool sendPacket(const uint8_t* packetData, int packetDataLength, bool checkMtu = false,
 		                pcpp::LinkLayerType linkType = pcpp::LINKTYPE_ETHERNET);
-
-		/// Send a parsed Packet to the network
-		/// @param[in] packet A pointer to the packet to send. This method treats the packet as read-only, it doesn't
-		/// change anything in it
-		/// @param[in] checkMtu Whether the length of the packet's payload should be checked against the MTU. Default
-		/// value is true, since the packet being passed in has already been parsed, so checking the MTU does not incur
-		/// significant processing overhead.
-		/// @return True if packet was sent successfully. False will be returned in the following cases (relevant log
-		/// error is printed in any case):
-		/// - Device is not opened
-		/// - Packet length is 0
-		/// - Packet length is larger than device MTU and checkMtu is true
-		/// - Packet could not be sent due to some error in libpcap/WinPcap/Npcap
-		bool sendPacket(Packet* packet, bool checkMtu = true);
 
 		/// Send an array of RawPacket objects to the network
 		/// @param[in] rawPacketsArr The array of RawPacket objects to send. This method treats all packets as
@@ -551,6 +606,11 @@ namespace pcpp
 
 		void close() override;
 
+		bool isOpened() const override
+		{
+			return m_DeviceOpened;
+		}
+
 		/// Clones the current device class
 		/// @return Pointer to the copied class
 		virtual PcapLiveDevice* clone() const;
@@ -558,6 +618,79 @@ namespace pcpp
 		void getStatistics(IPcapDevice::PcapStats& stats) const override;
 
 	protected:
-		pcap_t* doOpen(const DeviceConfiguration& config);
+		/// @brief Called before starting a capture to prepare the device for capturing packets.
+		///
+		/// This method can be overridden by derived classes to perform additional preparations before starting
+		/// the packet capture.
+		///
+		/// @param asyncCapture True if the capture is asynchronous (i.e. packets are captured in a separate thread),
+		/// @param captureStats True if statistics should be captured during the capture process.
+		virtual void prepareCapture(bool asyncCapture, bool captureStats)
+		{}
+
+		internal::PcapHandle doOpen(const DeviceConfiguration& config);
+
+		/// @brief Checks whether the packetPayloadLength is smaller or equal than the device MTU.
+		/// @param[in] payloadLength The length of the IP layer of the packet
+		/// @return True if the payloadLength is less than or equal to the device MTU
+		bool isPayloadWithinMtu(size_t payloadLength) const;
+
+		/// @brief Checks whether the packet's payload length is smaller or equal than the device MTU.
+		///
+		/// If the payload length cannot be determined, the function will return the value of allowUnknownLength.
+		/// In such cases, if outPayloadLength is not nullptr, it will be set to the maximum value of size_t (i.e.,
+		/// std::numeric_limits<size_t>::max()), indicating that the payload length could not be determined.
+		///
+		/// @param[in] packet The packet to check
+		/// @param[in] allowUnknownLength Controls whether packets with unknown payload length are allowed.
+		/// @param[out] outPayloadLength If not nullptr, the payload length of the packet will be written to this
+		/// pointer.
+		/// @return True if the packet's payload length is less than or equal to the device MTU.
+		/// If the packet's length cannot be determined, it will return true if allowUnknownLength is true.
+		bool isPayloadWithinMtu(Packet const& packet, bool allowUnknownLength = false,
+		                        size_t* outPayloadLength = nullptr) const;
+
+		/// @brief Checks whether the payload length of a RawPacket is smaller or equal than the device MTU.
+		///
+		/// If the payload length cannot be determined, the function will return the value of allowUnknownLength.
+		/// In such cases, if outPayloadLength is not nullptr, it will be set to the maximum value of size_t (i.e.,
+		/// std::numeric_limits<size_t>::max()), indicating that the payload length could not be determined.
+		///
+		/// @param[in] rawPacket The RawPacket to check.
+		/// @param[in] allowUnknownLength Controls whether packets with unknown payload length are allowed.
+		/// @param[out] outPayloadLength If not nullptr, the payload length of the packet will be written to this
+		/// pointer.
+		/// @return True if the packet's payload length is less than or equal to the device MTU.
+		/// If the packet's length cannot be determined, it will return true if allowUnknownLength is true.
+		bool isPayloadWithinMtu(RawPacket const& rawPacket, bool allowUnknownLength = false,
+		                        size_t* outPayloadLength = nullptr) const;
+
+		/// @brief Checks whether the payload length of a packet's raw data is smaller or equal than the device MTU.
+		///
+		/// If the payload length cannot be determined, the function will return the value of allowUnknownLength.
+		/// In such cases, if outPayloadLength is not nullptr, it will be set to the maximum value of size_t (i.e.,
+		/// std::numeric_limits<size_t>::max()), indicating that the payload length could not be determined.
+		///
+		/// @param[in] packetData A pointer to the raw data of the packet.
+		/// @param[in] packetLen The length of the raw data in bytes.
+		/// @param[in] linkType The link layer type of the packet. Default is pcpp::LINKTYPE_ETHERNET.
+		/// @param[in] allowUnknownLength Controls whether packets with unknown payload length are allowed.
+		/// @param[out] outPayloadLength If not nullptr, the payload length of the packet will be written to this
+		/// pointer.
+		/// @return True if the packet's payload length is less than or equal to the device MTU.
+		/// If the packet's length cannot be determined, it will return true if allowUnknownLength is true.
+		bool isPayloadWithinMtu(uint8_t const* packetData, size_t packetLen,
+		                        LinkLayerType linkType = pcpp::LINKTYPE_ETHERNET, bool allowUnknownLength = false,
+		                        size_t* outPayloadLength = nullptr) const;
+
+		// Sends a packet directly to the network.
+		bool sendPacketUnchecked(uint8_t const* packetData, int packetDataLength);
+		bool sendPacketUnchecked(RawPacket const& rawPacket)
+		{
+			return sendPacketUnchecked(rawPacket.getRawData(), rawPacket.getRawDataLen());
+		}
+
+	private:
+		bool isNflogDevice() const;
 	};
 }  // namespace pcpp

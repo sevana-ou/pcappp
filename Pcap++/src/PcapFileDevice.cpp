@@ -1,6 +1,7 @@
 #define LOG_MODULE PcapLogModuleFileDevice
 
 #include <cerrno>
+#include <stdexcept>
 #include "PcapFileDevice.h"
 #include "light_pcapng_ext.h"
 #include "Logger.h"
@@ -11,6 +12,24 @@
 
 namespace pcpp
 {
+	namespace
+	{
+		/// @brief Converts a light_pcapng_t* to an opaque LightPcapNgHandle*.
+		/// @param pcapngHandle The light_pcapng_t* to convert.
+		/// @return An pointer to the opaque handle.
+		internal::LightPcapNgHandle* toLightPcapNgHandle(light_pcapng_t* pcapngHandle)
+		{
+			return reinterpret_cast<internal::LightPcapNgHandle*>(pcapngHandle);
+		}
+
+		/// @brief Converts an opaque LightPcapNgHandle* to a light_pcapng_t*.
+		/// @param pcapngHandle The LightPcapNgHandle* to convert.
+		/// @return A pointer to the light_pcapng_t.
+		light_pcapng_t* toLightPcapNgT(internal::LightPcapNgHandle* pcapngHandle)
+		{
+			return reinterpret_cast<light_pcapng_t*>(pcapngHandle);
+		}
+	}  // namespace
 
 	template <typename T, size_t N> constexpr size_t ARRAY_SIZE(T (&)[N])
 	{
@@ -78,15 +97,26 @@ namespace pcpp
 		m_DeviceOpened = false;
 	}
 
+	void IFileDevice::getStatistics(PcapStats& stats) const
+	{
+		PCPP_LOG_DEBUG("Statistics requested for file device for filename '" << m_FileName << "'");
+		stats.packetsRecv = m_NumOfPacketsProcessed;
+		stats.packetsDrop = m_NumOfPacketsDropped;
+		stats.packetsDropByInterface = 0;
+	}
+
+	void IFileDevice::resetStatisticCounters()
+	{
+		m_NumOfPacketsProcessed = 0;
+		m_NumOfPacketsDropped = 0;
+	}
+
 	// ~~~~~~~~~~~~~~~~~~~~~~~~~
 	// IFileReaderDevice members
 	// ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 	IFileReaderDevice::IFileReaderDevice(const std::string& fileName) : IFileDevice(fileName)
-	{
-		m_NumOfPacketsNotParsed = 0;
-		m_NumOfPacketsRead = 0;
-	}
+	{}
 
 	IFileReaderDevice* IFileReaderDevice::getReader(const std::string& fileName)
 	{
@@ -129,127 +159,12 @@ namespace pcpp
 		return numOfPacketsRead;
 	}
 
-	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-	// SnoopFileReaderDevice members
-	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+	// ~~~~~~~~~~~~~~~~~~~~~~~~~
+	// IFileWriterDevice members
+	// ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-	SnoopFileReaderDevice::~SnoopFileReaderDevice()
-	{
-		m_snoopFile.close();
-	}
-
-	bool SnoopFileReaderDevice::open()
-	{
-		m_NumOfPacketsRead = 0;
-		m_NumOfPacketsNotParsed = 0;
-
-		m_snoopFile.open(m_FileName.c_str(), std::ifstream::binary);
-		if (!m_snoopFile.is_open())
-		{
-			PCPP_LOG_ERROR("Cannot open snoop reader device for filename '" << m_FileName << "'");
-			m_snoopFile.close();
-			return false;
-		}
-
-		snoop_file_header_t snoop_file_header;
-		m_snoopFile.read((char*)&snoop_file_header, sizeof(snoop_file_header_t));
-		if (!m_snoopFile)
-		{
-			PCPP_LOG_ERROR("Cannot read snoop file header for '" << m_FileName << "'");
-			m_snoopFile.close();
-			return false;
-		}
-
-		if (be64toh(snoop_file_header.identification_pattern) != 0x736e6f6f70000000 &&
-		    be32toh(snoop_file_header.version_number) == 2)
-			return false;
-
-		// From https://datatracker.ietf.org/doc/html/rfc1761
-		static const pcpp::LinkLayerType snoop_encap[] = {
-			LINKTYPE_ETHERNET,   /// IEEE 802.3
-			LINKTYPE_NULL,       /// IEEE 802.4 Token Bus
-			LINKTYPE_IEEE802_5,  /// IEEE 802.5
-			LINKTYPE_NULL,       /// IEEE 802.6 Metro Net
-			LINKTYPE_ETHERNET,   /// Ethernet
-			LINKTYPE_C_HDLC,     /// HDLC
-			LINKTYPE_NULL,       /// Character Synchronous, e.g. bisync
-			LINKTYPE_NULL,       /// IBM Channel-to-Channel
-			LINKTYPE_FDDI        /// FDDI
-		};
-		uint32_t datalink_type = be32toh(snoop_file_header.datalink_type);
-		if (datalink_type > ARRAY_SIZE(snoop_encap) - 1)
-		{
-			PCPP_LOG_ERROR("Cannot read data link type for '" << m_FileName << "'");
-			m_snoopFile.close();
-			return false;
-		}
-
-		m_PcapLinkLayerType = snoop_encap[datalink_type];
-
-		PCPP_LOG_DEBUG("Successfully opened file reader device for filename '" << m_FileName << "'");
-		m_DeviceOpened = true;
-		return true;
-	}
-
-	void SnoopFileReaderDevice::getStatistics(PcapStats& stats) const
-	{
-		stats.packetsRecv = m_NumOfPacketsRead;
-		stats.packetsDrop = m_NumOfPacketsNotParsed;
-		stats.packetsDropByInterface = 0;
-		PCPP_LOG_DEBUG("Statistics received for reader device for filename '" << m_FileName << "'");
-	}
-
-	bool SnoopFileReaderDevice::getNextPacket(RawPacket& rawPacket)
-	{
-		rawPacket.clear();
-		if (m_DeviceOpened != true)
-		{
-			PCPP_LOG_ERROR("File device '" << m_FileName << "' not opened");
-			return false;
-		}
-		snoop_packet_header_t snoop_packet_header;
-		m_snoopFile.read((char*)&snoop_packet_header, sizeof(snoop_packet_header_t));
-		if (!m_snoopFile)
-		{
-			return false;
-		}
-		size_t packetSize = be32toh(snoop_packet_header.included_length);
-		if (packetSize > 15000)
-		{
-			return false;
-		}
-		std::unique_ptr<char[]> packetData(new char[packetSize]);
-		m_snoopFile.read(packetData.get(), packetSize);
-		if (!m_snoopFile)
-		{
-			return false;
-		}
-		timespec ts = { static_cast<time_t>(be32toh(snoop_packet_header.time_sec)),
-			            static_cast<long>(be32toh(snoop_packet_header.time_usec)) * 1000 };
-		if (!rawPacket.setRawData((const uint8_t*)packetData.release(), packetSize, ts,
-		                          static_cast<LinkLayerType>(m_PcapLinkLayerType)))
-		{
-			PCPP_LOG_ERROR("Couldn't set data to raw packet");
-			return false;
-		}
-		size_t pad = be32toh(snoop_packet_header.packet_record_length) -
-		             (sizeof(snoop_packet_header_t) + be32toh(snoop_packet_header.included_length));
-		m_snoopFile.ignore(pad);
-		if (!m_snoopFile)
-		{
-			return false;
-		}
-
-		m_NumOfPacketsRead++;
-		return true;
-	}
-
-	void SnoopFileReaderDevice::close()
-	{
-		m_snoopFile.close();
-		m_DeviceOpened = false;
-		PCPP_LOG_DEBUG("File reader closed for file '" << m_FileName << "'");
-	}
+	IFileWriterDevice::IFileWriterDevice(const std::string& fileName) : IFileDevice(fileName)
+	{}
 
 	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 	// PcapFileReaderDevice members
@@ -257,8 +172,7 @@ namespace pcpp
 
 	bool PcapFileReaderDevice::open()
 	{
-		m_NumOfPacketsRead = 0;
-		m_NumOfPacketsNotParsed = 0;
+		resetStatisticCounters();
 
 		if (m_PcapDescriptor != nullptr)
 		{
@@ -311,17 +225,8 @@ namespace pcpp
 		return checkNanoSupport();
 	}
 
-	void PcapFileReaderDevice::getStatistics(PcapStats& stats) const
-	{
-		stats.packetsRecv = m_NumOfPacketsRead;
-		stats.packetsDrop = m_NumOfPacketsNotParsed;
-		stats.packetsDropByInterface = 0;
-		PCPP_LOG_DEBUG("Statistics received for reader device for filename '" << m_FileName << "'");
-	}
-
 	bool PcapFileReaderDevice::getNextPacket(RawPacket& rawPacket)
 	{
-		rawPacket.clear();
 		if (m_PcapDescriptor == nullptr)
 		{
 			PCPP_LOG_ERROR("File device '" << m_FileName << "' not opened");
@@ -349,210 +254,8 @@ namespace pcpp
 			PCPP_LOG_ERROR("Couldn't set data to raw packet");
 			return false;
 		}
-		m_NumOfPacketsRead++;
+		reportPacketProcessed();
 		return true;
-	}
-
-	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-	// PcapNgFileReaderDevice members
-	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-	PcapNgFileReaderDevice::PcapNgFileReaderDevice(const std::string& fileName) : IFileReaderDevice(fileName)
-	{
-		m_LightPcapNg = nullptr;
-	}
-
-	bool PcapNgFileReaderDevice::open()
-	{
-		m_NumOfPacketsRead = 0;
-		m_NumOfPacketsNotParsed = 0;
-
-		if (m_LightPcapNg != nullptr)
-		{
-			PCPP_LOG_DEBUG("pcapng descriptor already opened. Nothing to do");
-			return true;
-		}
-
-		m_LightPcapNg = light_pcapng_open_read(m_FileName.c_str(), LIGHT_FALSE);
-		if (m_LightPcapNg == nullptr)
-		{
-			PCPP_LOG_ERROR("Cannot open pcapng reader device for filename '" << m_FileName << "'");
-			m_DeviceOpened = false;
-			return false;
-		}
-
-		PCPP_LOG_DEBUG("Successfully opened pcapng reader device for filename '" << m_FileName << "'");
-		m_DeviceOpened = true;
-		return true;
-	}
-
-	bool PcapNgFileReaderDevice::getNextPacket(RawPacket& rawPacket, std::string& packetComment)
-	{
-		rawPacket.clear();
-		packetComment = "";
-
-		if (m_LightPcapNg == nullptr)
-		{
-			PCPP_LOG_ERROR("Pcapng file device '" << m_FileName << "' not opened");
-			return false;
-		}
-
-		light_packet_header pktHeader;
-		const uint8_t* pktData = nullptr;
-
-		if (!light_get_next_packet((light_pcapng_t*)m_LightPcapNg, &pktHeader, &pktData))
-		{
-			PCPP_LOG_DEBUG("Packet could not be read. Probably end-of-file");
-			return false;
-		}
-
-		while (!m_BpfWrapper.matchPacketWithFilter(pktData, pktHeader.captured_length, pktHeader.timestamp,
-		                                           pktHeader.data_link))
-		{
-			if (!light_get_next_packet((light_pcapng_t*)m_LightPcapNg, &pktHeader, &pktData))
-			{
-				PCPP_LOG_DEBUG("Packet could not be read. Probably end-of-file");
-				return false;
-			}
-		}
-
-		uint8_t* myPacketData = new uint8_t[pktHeader.captured_length];
-		memcpy(myPacketData, pktData, pktHeader.captured_length);
-		const LinkLayerType linkType = static_cast<LinkLayerType>(pktHeader.data_link);
-		if (linkType == LinkLayerType::LINKTYPE_INVALID)
-		{
-			PCPP_LOG_ERROR("Link layer type of raw packet could not be determined");
-		}
-
-		if (!rawPacket.setRawData(myPacketData, pktHeader.captured_length, pktHeader.timestamp, linkType,
-		                          pktHeader.original_length))
-		{
-			PCPP_LOG_ERROR("Couldn't set data to raw packet");
-			return false;
-		}
-
-		if (pktHeader.comment != nullptr && pktHeader.comment_length > 0)
-			packetComment = std::string(pktHeader.comment, pktHeader.comment_length);
-
-		m_NumOfPacketsRead++;
-		return true;
-	}
-
-	bool PcapNgFileReaderDevice::getNextPacket(RawPacket& rawPacket)
-	{
-		std::string temp;
-		return getNextPacket(rawPacket, temp);
-	}
-
-	void PcapNgFileReaderDevice::getStatistics(PcapStats& stats) const
-	{
-		stats.packetsRecv = m_NumOfPacketsRead;
-		stats.packetsDrop = m_NumOfPacketsNotParsed;
-		stats.packetsDropByInterface = 0;
-		PCPP_LOG_DEBUG("Statistics received for pcapng reader device for filename '" << m_FileName << "'");
-	}
-
-	bool PcapNgFileReaderDevice::setFilter(std::string filterAsString)
-	{
-		return m_BpfWrapper.setFilter(filterAsString);
-	}
-
-	void PcapNgFileReaderDevice::close()
-	{
-		if (m_LightPcapNg == nullptr)
-			return;
-
-		light_pcapng_close((light_pcapng_t*)m_LightPcapNg);
-		m_LightPcapNg = nullptr;
-
-		m_DeviceOpened = false;
-		PCPP_LOG_DEBUG("File reader closed for file '" << m_FileName << "'");
-	}
-
-	std::string PcapNgFileReaderDevice::getOS() const
-	{
-		if (m_LightPcapNg == nullptr)
-		{
-			PCPP_LOG_ERROR("Pcapng file device '" << m_FileName << "' not opened");
-			return "";
-		}
-
-		light_pcapng_file_info* fileInfo = light_pcang_get_file_info((light_pcapng_t*)m_LightPcapNg);
-		if (fileInfo == nullptr)
-			return "";
-		char* res = fileInfo->os_desc;
-		size_t len = fileInfo->os_desc_size;
-		if (len == 0 || res == nullptr)
-			return "";
-
-		return std::string(res, len);
-	}
-
-	std::string PcapNgFileReaderDevice::getHardware() const
-	{
-		if (m_LightPcapNg == nullptr)
-		{
-			PCPP_LOG_ERROR("Pcapng file device '" << m_FileName << "' not opened");
-			return "";
-		}
-
-		light_pcapng_file_info* fileInfo = light_pcang_get_file_info((light_pcapng_t*)m_LightPcapNg);
-		if (fileInfo == nullptr)
-			return "";
-		char* res = fileInfo->hardware_desc;
-		size_t len = fileInfo->hardware_desc_size;
-		if (len == 0 || res == nullptr)
-			return "";
-
-		return std::string(res, len);
-	}
-
-	std::string PcapNgFileReaderDevice::getCaptureApplication() const
-	{
-		if (m_LightPcapNg == nullptr)
-		{
-			PCPP_LOG_ERROR("Pcapng file device '" << m_FileName << "' not opened");
-			return "";
-		}
-
-		light_pcapng_file_info* fileInfo = light_pcang_get_file_info((light_pcapng_t*)m_LightPcapNg);
-		if (fileInfo == nullptr)
-			return "";
-		char* res = fileInfo->user_app_desc;
-		size_t len = fileInfo->user_app_desc_size;
-		if (len == 0 || res == nullptr)
-			return "";
-
-		return std::string(res, len);
-	}
-
-	std::string PcapNgFileReaderDevice::getCaptureFileComment() const
-	{
-		if (m_LightPcapNg == nullptr)
-		{
-			PCPP_LOG_ERROR("Pcapng file device '" << m_FileName << "' not opened");
-			return "";
-		}
-
-		light_pcapng_file_info* fileInfo = light_pcang_get_file_info((light_pcapng_t*)m_LightPcapNg);
-		if (fileInfo == nullptr)
-			return "";
-		char* res = fileInfo->file_comment;
-		size_t len = fileInfo->file_comment_size;
-		if (len == 0 || res == nullptr)
-			return "";
-
-		return std::string(res, len);
-	}
-
-	// ~~~~~~~~~~~~~~~~~~~~~~~~~
-	// IFileWriterDevice members
-	// ~~~~~~~~~~~~~~~~~~~~~~~~~
-
-	IFileWriterDevice::IFileWriterDevice(const std::string& fileName) : IFileDevice(fileName)
-	{
-		m_NumOfPacketsNotWritten = 0;
-		m_NumOfPacketsWritten = 0;
 	}
 
 	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -571,9 +274,9 @@ namespace pcpp
 #else
 		if (nanosecondsPrecision)
 		{
-			PCPP_LOG_ERROR(
-			    "PcapPlusPlus was compiled without nano precision support which requires libpcap > 1.5.1. Please "
-			    "recompile PcapPlusPlus with nano precision support to use this feature. Using default microsecond precision");
+			throw std::runtime_error(
+			    "PcapPlusPlus was compiled without nano precision support which requires libpcap > 1.5.1. "
+			    "Please recompile PcapPlusPlus with nano precision support to use this feature.");
 		}
 		m_Precision = FileTimestampPrecision::Microseconds;
 #endif
@@ -594,25 +297,25 @@ namespace pcpp
 		if ((!m_AppendMode && m_PcapDescriptor == nullptr) || (m_PcapDumpHandler == nullptr))
 		{
 			PCPP_LOG_ERROR("Device not opened");
-			m_NumOfPacketsNotWritten++;
+			reportPacketDropped();
 			return false;
 		}
 
 		if (packet.getLinkLayerType() != m_PcapLinkLayerType)
 		{
 			PCPP_LOG_ERROR("Cannot write a packet with a different link layer type");
-			m_NumOfPacketsNotWritten++;
+			reportPacketDropped();
 			return false;
 		}
 
 		pcap_pkthdr pktHdr;
-		pktHdr.caplen = ((RawPacket&)packet).getRawDataLen();
-		pktHdr.len = ((RawPacket&)packet).getFrameLength();
-		timespec packet_timestamp = ((RawPacket&)packet).getPacketTimeStamp();
+		pktHdr.caplen = packet.getRawDataLen();
+		pktHdr.len = packet.getFrameLength();
+		timespec packet_timestamp = packet.getPacketTimeStamp();
 #if defined(PCAP_TSTAMP_PRECISION_NANO)
 		if (m_Precision != FileTimestampPrecision::Nanoseconds)
 		{
-			TIMESPEC_TO_TIMEVAL(&pktHdr.ts, &packet_timestamp);
+			pktHdr.ts = internal::toTimeval(packet_timestamp);
 		}
 		else
 		{
@@ -620,10 +323,10 @@ namespace pcpp
 			pktHdr.ts.tv_usec = packet_timestamp.tv_nsec;
 		}
 #else
-		TIMESPEC_TO_TIMEVAL(&pktHdr.ts, &packet_timestamp);
+		pktHdr.ts = internal::toTimeval(packet_timestamp);
 #endif
 		if (!m_AppendMode)
-			pcap_dump((uint8_t*)m_PcapDumpHandler, &pktHdr, ((RawPacket&)packet).getRawData());
+			pcap_dump(reinterpret_cast<uint8_t*>(m_PcapDumpHandler), &pktHdr, packet.getRawData());
 		else
 		{
 			// Below are actually the lines run by pcap_dump. The reason I had to put them instead pcap_dump is that on
@@ -641,18 +344,18 @@ namespace pcpp
 			pktHdrTemp.caplen = pktHdr.caplen;
 			pktHdrTemp.len = pktHdr.len;
 			fwrite(&pktHdrTemp, sizeof(pktHdrTemp), 1, m_File);
-			fwrite(((RawPacket&)packet).getRawData(), pktHdrTemp.caplen, 1, m_File);
+			fwrite(packet.getRawData(), pktHdrTemp.caplen, 1, m_File);
 		}
 		PCPP_LOG_DEBUG("Packet written successfully to '" << m_FileName << "'");
-		m_NumOfPacketsWritten++;
+		reportPacketProcessed();
 		return true;
 	}
 
 	bool PcapFileWriterDevice::writePackets(const RawPacketVector& packets)
 	{
-		for (RawPacketVector::ConstVectorIterator iter = packets.begin(); iter != packets.end(); iter++)
+		for (auto packet : packets)
 		{
-			if (!writePacket(**iter))
+			if (!writePacket(*packet))
 				return false;
 		}
 
@@ -666,11 +369,32 @@ namespace pcpp
 
 	bool PcapFileWriterDevice::open()
 	{
-		if (m_PcapDescriptor != nullptr)
+		return open(false);
+	}
+
+	bool PcapFileWriterDevice::open(bool appendMode)
+	{
+		if (isOpened())
 		{
+			// TODO: Ambiguity in API
+			//   If appendMode is required but the file is already opened in write mode.
 			PCPP_LOG_DEBUG("Pcap descriptor already opened. Nothing to do");
 			return true;
 		}
+
+		if (appendMode)
+		{
+			return openAppend();
+		}
+		else
+		{
+			return openWrite();
+		}
+	}
+
+	bool PcapFileWriterDevice::openWrite()
+	{
+		m_AppendMode = false;
 
 		switch (m_PcapLinkLayerType)
 		{
@@ -683,8 +407,7 @@ namespace pcpp
 			break;
 		}
 
-		m_NumOfPacketsNotWritten = 0;
-		m_NumOfPacketsWritten = 0;
+		resetStatisticCounters();
 
 #if defined(PCAP_TSTAMP_PRECISION_NANO)
 		auto pcapDescriptor = internal::PcapHandle(pcap_open_dead_with_tstamp_precision(
@@ -716,60 +439,9 @@ namespace pcpp
 		return true;
 	}
 
-	void PcapFileWriterDevice::flush()
+	bool PcapFileWriterDevice::openAppend()
 	{
-		if (!m_DeviceOpened)
-			return;
-
-		if (!m_AppendMode && pcap_dump_flush(m_PcapDumpHandler) == -1)
-		{
-			PCPP_LOG_ERROR("Error while flushing the packets to file");
-		}
-		// in append mode it's impossible to use pcap_dump_flush, see comment above pcap_dump
-		else if (m_AppendMode && fflush(m_File) == EOF)
-		{
-			PCPP_LOG_ERROR("Error while flushing the packets to file");
-		}
-	}
-
-	void PcapFileWriterDevice::close()
-	{
-		if (!m_DeviceOpened)
-			return;
-
-		flush();
-
-		IFileDevice::close();
-
-		if (!m_AppendMode && m_PcapDumpHandler != nullptr)
-		{
-			pcap_dump_close(m_PcapDumpHandler);
-		}
-		else if (m_AppendMode && m_File != nullptr)
-		{
-			// in append mode it's impossible to use pcap_dump_close, see comment above pcap_dump
-			fclose(m_File);
-		}
-
-		m_PcapDumpHandler = nullptr;
-		m_File = nullptr;
-		PCPP_LOG_DEBUG("File writer closed for file '" << m_FileName << "'");
-	}
-
-	void PcapFileWriterDevice::getStatistics(PcapStats& stats) const
-	{
-		stats.packetsRecv = m_NumOfPacketsWritten;
-		stats.packetsDrop = m_NumOfPacketsNotWritten;
-		stats.packetsDropByInterface = 0;
-		PCPP_LOG_DEBUG("Statistics received for writer device for filename '" << m_FileName << "'");
-	}
-
-	bool PcapFileWriterDevice::open(bool appendMode)
-	{
-		if (!appendMode)
-			return open();
-
-		m_AppendMode = appendMode;
+		m_AppendMode = true;
 
 #if !defined(_WIN32)
 		m_File = fopen(m_FileName.c_str(), "r+");
@@ -813,11 +485,225 @@ namespace pcpp
 			return false;
 		}
 
-		m_PcapDumpHandler = ((pcap_dumper_t*)m_File);
+		m_PcapDumpHandler = reinterpret_cast<pcap_dumper_t*>(m_File);
 
 		m_DeviceOpened = true;
 		PCPP_LOG_DEBUG("File writer device for file '" << m_FileName << "' opened successfully in append mode");
 		return true;
+	}
+
+	void PcapFileWriterDevice::flush()
+	{
+		if (!m_DeviceOpened)
+			return;
+
+		if (!m_AppendMode && pcap_dump_flush(m_PcapDumpHandler) == -1)
+		{
+			PCPP_LOG_ERROR("Error while flushing the packets to file");
+		}
+		// in append mode it's impossible to use pcap_dump_flush, see comment above pcap_dump
+		else if (m_AppendMode && fflush(m_File) == EOF)
+		{
+			PCPP_LOG_ERROR("Error while flushing the packets to file");
+		}
+	}
+
+	void PcapFileWriterDevice::close()
+	{
+		if (!m_DeviceOpened)
+			return;
+
+		flush();
+
+		IFileDevice::close();
+
+		if (!m_AppendMode && m_PcapDumpHandler != nullptr)
+		{
+			pcap_dump_close(m_PcapDumpHandler);
+		}
+		else if (m_AppendMode && m_File != nullptr)
+		{
+			// in append mode it's impossible to use pcap_dump_close, see comment above pcap_dump
+			fclose(m_File);
+		}
+
+		m_PcapDumpHandler = nullptr;
+		m_File = nullptr;
+		PCPP_LOG_DEBUG("File writer closed for file '" << m_FileName << "'");
+	}
+
+	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+	// PcapNgFileReaderDevice members
+	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+	PcapNgFileReaderDevice::PcapNgFileReaderDevice(const std::string& fileName) : IFileReaderDevice(fileName)
+	{
+		m_LightPcapNg = nullptr;
+	}
+
+	bool PcapNgFileReaderDevice::open()
+	{
+		resetStatisticCounters();
+
+		if (m_LightPcapNg != nullptr)
+		{
+			PCPP_LOG_DEBUG("pcapng descriptor already opened. Nothing to do");
+			return true;
+		}
+
+		m_LightPcapNg = toLightPcapNgHandle(light_pcapng_open_read(m_FileName.c_str(), LIGHT_FALSE));
+		if (m_LightPcapNg == nullptr)
+		{
+			PCPP_LOG_ERROR("Cannot open pcapng reader device for filename '" << m_FileName << "'");
+			m_DeviceOpened = false;
+			return false;
+		}
+
+		PCPP_LOG_DEBUG("Successfully opened pcapng reader device for filename '" << m_FileName << "'");
+		m_DeviceOpened = true;
+		return true;
+	}
+
+	bool PcapNgFileReaderDevice::getNextPacket(RawPacket& rawPacket, std::string& packetComment)
+	{
+		if (m_LightPcapNg == nullptr)
+		{
+			PCPP_LOG_ERROR("Pcapng file device '" << m_FileName << "' not opened");
+			return false;
+		}
+
+		light_packet_header pktHeader;
+		const uint8_t* pktData = nullptr;
+
+		if (!light_get_next_packet(toLightPcapNgT(m_LightPcapNg), &pktHeader, &pktData))
+		{
+			PCPP_LOG_DEBUG("Packet could not be read. Probably end-of-file");
+			return false;
+		}
+
+		while (!m_BpfWrapper.matches(pktData, pktHeader.captured_length, pktHeader.timestamp, pktHeader.data_link))
+		{
+			if (!light_get_next_packet(toLightPcapNgT(m_LightPcapNg), &pktHeader, &pktData))
+			{
+				PCPP_LOG_DEBUG("Packet could not be read. Probably end-of-file");
+				return false;
+			}
+		}
+
+		uint8_t* myPacketData = new uint8_t[pktHeader.captured_length];
+		memcpy(myPacketData, pktData, pktHeader.captured_length);
+		const LinkLayerType linkType = static_cast<LinkLayerType>(pktHeader.data_link);
+		if (linkType == LinkLayerType::LINKTYPE_INVALID)
+		{
+			PCPP_LOG_ERROR("Link layer type of raw packet could not be determined");
+		}
+
+		if (!rawPacket.setRawData(myPacketData, pktHeader.captured_length, pktHeader.timestamp, linkType,
+		                          pktHeader.original_length))
+		{
+			PCPP_LOG_ERROR("Couldn't set data to raw packet");
+			return false;
+		}
+
+		if (pktHeader.comment != nullptr && pktHeader.comment_length > 0)
+		{
+			packetComment = std::string(pktHeader.comment, pktHeader.comment_length);
+		}
+		else
+		{
+			packetComment.clear();
+		}
+
+		reportPacketProcessed();
+		return true;
+	}
+
+	bool PcapNgFileReaderDevice::getNextPacket(RawPacket& rawPacket)
+	{
+		std::string temp;
+		return getNextPacket(rawPacket, temp);
+	}
+
+	bool PcapNgFileReaderDevice::doUpdateFilter(std::string const* filterAsString)
+	{
+		if (filterAsString == nullptr)
+		{
+			return m_BpfWrapper.setFilter("");
+		}
+
+		return m_BpfWrapper.setFilter(*filterAsString);
+	}
+
+	void PcapNgFileReaderDevice::close()
+	{
+		if (m_LightPcapNg == nullptr)
+			return;
+
+		light_pcapng_close(toLightPcapNgT(m_LightPcapNg));
+		m_LightPcapNg = nullptr;
+
+		m_DeviceOpened = false;
+		PCPP_LOG_DEBUG("File reader closed for file '" << m_FileName << "'");
+	}
+
+	std::string PcapNgFileReaderDevice::getOS() const
+	{
+		if (m_LightPcapNg == nullptr)
+		{
+			PCPP_LOG_ERROR("Pcapng file device '" << m_FileName << "' not opened");
+			return {};
+		}
+
+		light_pcapng_file_info* fileInfo = light_pcang_get_file_info(toLightPcapNgT(m_LightPcapNg));
+		if (fileInfo == nullptr || fileInfo->os_desc == nullptr || fileInfo->os_desc_size == 0)
+			return {};
+
+		return std::string(fileInfo->os_desc, fileInfo->os_desc_size);
+	}
+
+	std::string PcapNgFileReaderDevice::getHardware() const
+	{
+		if (m_LightPcapNg == nullptr)
+		{
+			PCPP_LOG_ERROR("Pcapng file device '" << m_FileName << "' not opened");
+			return {};
+		}
+
+		light_pcapng_file_info* fileInfo = light_pcang_get_file_info(toLightPcapNgT(m_LightPcapNg));
+		if (fileInfo == nullptr || fileInfo->hardware_desc == nullptr || fileInfo->hardware_desc_size == 0)
+			return {};
+
+		return std::string(fileInfo->hardware_desc, fileInfo->hardware_desc_size);
+	}
+
+	std::string PcapNgFileReaderDevice::getCaptureApplication() const
+	{
+		if (m_LightPcapNg == nullptr)
+		{
+			PCPP_LOG_ERROR("Pcapng file device '" << m_FileName << "' not opened");
+			return {};
+		}
+
+		light_pcapng_file_info* fileInfo = light_pcang_get_file_info(toLightPcapNgT(m_LightPcapNg));
+		if (fileInfo == nullptr || fileInfo->user_app_desc == nullptr || fileInfo->user_app_desc_size == 0)
+			return {};
+
+		return std::string(fileInfo->user_app_desc, fileInfo->user_app_desc_size);
+	}
+
+	std::string PcapNgFileReaderDevice::getCaptureFileComment() const
+	{
+		if (m_LightPcapNg == nullptr)
+		{
+			PCPP_LOG_ERROR("Pcapng file device '" << m_FileName << "' not opened");
+			return {};
+		}
+
+		light_pcapng_file_info* fileInfo = light_pcang_get_file_info(toLightPcapNgT(m_LightPcapNg));
+		if (fileInfo == nullptr || fileInfo->file_comment == nullptr || fileInfo->file_comment_size == 0)
+			return {};
+
+		return std::string(fileInfo->file_comment, fileInfo->file_comment_size);
 	}
 
 	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -831,61 +717,29 @@ namespace pcpp
 		m_CompressionLevel = compressionLevel;
 	}
 
-	bool PcapNgFileWriterDevice::open(const std::string& os, const std::string& hardware, const std::string& captureApp,
-	                                  const std::string& fileComment)
-	{
-		if (m_LightPcapNg != nullptr)
-		{
-			PCPP_LOG_DEBUG("Pcap-ng descriptor already opened. Nothing to do");
-			return true;
-		}
-
-		m_NumOfPacketsNotWritten = 0;
-		m_NumOfPacketsWritten = 0;
-
-		light_pcapng_file_info* info =
-		    light_create_file_info(os.c_str(), hardware.c_str(), captureApp.c_str(), fileComment.c_str());
-
-		m_LightPcapNg = light_pcapng_open_write(m_FileName.c_str(), info, m_CompressionLevel);
-		if (m_LightPcapNg == nullptr)
-		{
-			PCPP_LOG_ERROR("Error opening file writer device for file '"
-			               << m_FileName << "': light_pcapng_open_write returned nullptr");
-
-			light_free_file_info(info);
-
-			m_DeviceOpened = false;
-			return false;
-		}
-
-		m_DeviceOpened = true;
-		PCPP_LOG_DEBUG("pcap-ng writer device for file '" << m_FileName << "' opened successfully");
-		return true;
-	}
-
 	bool PcapNgFileWriterDevice::writePacket(RawPacket const& packet, const std::string& comment)
 	{
 		if (m_LightPcapNg == nullptr)
 		{
 			PCPP_LOG_ERROR("Device not opened");
-			m_NumOfPacketsNotWritten++;
+			reportPacketDropped();
 			return false;
 		}
 
-		if (!m_BpfWrapper.matchPacketWithFilter(&packet))
+		if (!m_BpfWrapper.matches(packet))
 		{
 			return false;
 		}
 
 		light_packet_header pktHeader;
-		pktHeader.captured_length = ((RawPacket&)packet).getRawDataLen();
-		pktHeader.original_length = ((RawPacket&)packet).getFrameLength();
-		pktHeader.timestamp = ((RawPacket&)packet).getPacketTimeStamp();
-		pktHeader.data_link = (uint16_t)packet.getLinkLayerType();
+		pktHeader.captured_length = packet.getRawDataLen();
+		pktHeader.original_length = packet.getFrameLength();
+		pktHeader.timestamp = packet.getPacketTimeStamp();
+		pktHeader.data_link = static_cast<uint16_t>(packet.getLinkLayerType());
 		pktHeader.interface_id = 0;
 		if (!comment.empty())
 		{
-			pktHeader.comment = (char*)comment.c_str();
+			pktHeader.comment = const_cast<char*>(comment.c_str());
 			pktHeader.comment_length = static_cast<uint16_t>(comment.size());
 		}
 		else
@@ -894,10 +748,10 @@ namespace pcpp
 			pktHeader.comment_length = 0;
 		}
 
-		const uint8_t* pktData = ((RawPacket&)packet).getRawData();
+		const uint8_t* pktData = packet.getRawData();
 
-		light_write_packet((light_pcapng_t*)m_LightPcapNg, &pktHeader, pktData);
-		m_NumOfPacketsWritten++;
+		light_write_packet(toLightPcapNgT(m_LightPcapNg), &pktHeader, pktData);
+		reportPacketProcessed();
 		return true;
 	}
 
@@ -919,18 +773,50 @@ namespace pcpp
 
 	bool PcapNgFileWriterDevice::open()
 	{
+		return openWrite();
+	}
+
+	bool PcapNgFileWriterDevice::open(bool appendMode)
+	{
+		return appendMode ? openAppend() : openWrite();
+	}
+
+	bool PcapNgFileWriterDevice::open(const std::string& os, const std::string& hardware, const std::string& captureApp,
+	                                  const std::string& fileComment)
+	{
+		PcapNgMetadata metadata;
+		metadata.os = os;
+		metadata.hardware = hardware;
+		metadata.captureApplication = captureApp;
+		metadata.comment = fileComment;
+		return openWrite(&metadata);
+	}
+
+	bool PcapNgFileWriterDevice::openWrite(PcapNgMetadata const* metadata)
+	{
+		// TODO: Ambiguity in the API
+		//   If the user calls open() and then open(true) - should we close the first one or report failure?
+		//   Currently the method reports a success, but the opened device would not match the appendMode.
 		if (m_LightPcapNg != nullptr)
 		{
 			PCPP_LOG_DEBUG("Pcap-ng descriptor already opened. Nothing to do");
 			return true;
 		}
 
-		m_NumOfPacketsNotWritten = 0;
-		m_NumOfPacketsWritten = 0;
+		resetStatisticCounters();
 
-		light_pcapng_file_info* info = light_create_default_file_info();
+		light_pcapng_file_info* info;
+		if (metadata == nullptr)
+		{
+			info = light_create_default_file_info();
+		}
+		else
+		{
+			info = light_create_file_info(metadata->os.c_str(), metadata->hardware.c_str(),
+			                              metadata->captureApplication.c_str(), metadata->comment.c_str());
+		}
 
-		m_LightPcapNg = light_pcapng_open_write(m_FileName.c_str(), info, m_CompressionLevel);
+		m_LightPcapNg = toLightPcapNgHandle(light_pcapng_open_write(m_FileName.c_str(), info, m_CompressionLevel));
 		if (m_LightPcapNg == nullptr)
 		{
 			PCPP_LOG_ERROR("Error opening file writer device for file '"
@@ -947,15 +833,20 @@ namespace pcpp
 		return true;
 	}
 
-	bool PcapNgFileWriterDevice::open(bool appendMode)
+	bool PcapNgFileWriterDevice::openAppend()
 	{
-		if (!appendMode)
-			return open();
+		// TODO: Ambiguity in the API
+		//   If the user calls open() and then open(true) - should we close the first one or report failure?
+		//   Currently the method reports a success, but the opened device would not match the appendMode.
+		if (m_LightPcapNg != nullptr)
+		{
+			PCPP_LOG_DEBUG("Pcap-ng descriptor already opened. Nothing to do");
+			return true;
+		}
 
-		m_NumOfPacketsNotWritten = 0;
-		m_NumOfPacketsWritten = 0;
+		resetStatisticCounters();
 
-		m_LightPcapNg = light_pcapng_open_append(m_FileName.c_str());
+		m_LightPcapNg = toLightPcapNgHandle(light_pcapng_open_append(m_FileName.c_str()));
 		if (m_LightPcapNg == nullptr)
 		{
 			PCPP_LOG_ERROR("Error opening file writer device in append mode for file '"
@@ -974,7 +865,7 @@ namespace pcpp
 		if (!m_DeviceOpened || m_LightPcapNg == nullptr)
 			return;
 
-		light_pcapng_flush((light_pcapng_t*)m_LightPcapNg);
+		light_pcapng_flush(toLightPcapNgT(m_LightPcapNg));
 		PCPP_LOG_DEBUG("File writer flushed to file '" << m_FileName << "'");
 	}
 
@@ -983,24 +874,132 @@ namespace pcpp
 		if (m_LightPcapNg == nullptr)
 			return;
 
-		light_pcapng_close((light_pcapng_t*)m_LightPcapNg);
+		light_pcapng_close(toLightPcapNgT(m_LightPcapNg));
 		m_LightPcapNg = nullptr;
 
 		m_DeviceOpened = false;
 		PCPP_LOG_DEBUG("File writer closed for file '" << m_FileName << "'");
 	}
 
-	void PcapNgFileWriterDevice::getStatistics(PcapStats& stats) const
+	bool PcapNgFileWriterDevice::doUpdateFilter(std::string const* filterAsString)
 	{
-		stats.packetsRecv = m_NumOfPacketsWritten;
-		stats.packetsDrop = m_NumOfPacketsNotWritten;
-		stats.packetsDropByInterface = 0;
-		PCPP_LOG_DEBUG("Statistics received for pcap-ng writer device for filename '" << m_FileName << "'");
+		if (filterAsString == nullptr)
+		{
+			return m_BpfWrapper.setFilter("");
+		}
+
+		return m_BpfWrapper.setFilter(*filterAsString);
 	}
 
-	bool PcapNgFileWriterDevice::setFilter(std::string filterAsString)
+	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+	// SnoopFileReaderDevice members
+	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+	SnoopFileReaderDevice::~SnoopFileReaderDevice()
 	{
-		return m_BpfWrapper.setFilter(filterAsString);
+		m_snoopFile.close();
 	}
 
+	bool SnoopFileReaderDevice::open()
+	{
+		resetStatisticCounters();
+
+		m_snoopFile.open(m_FileName.c_str(), std::ifstream::binary);
+		if (!m_snoopFile.is_open())
+		{
+			PCPP_LOG_ERROR("Cannot open snoop reader device for filename '" << m_FileName << "'");
+			m_snoopFile.close();
+			return false;
+		}
+
+		snoop_file_header_t snoop_file_header;
+		m_snoopFile.read((char*)&snoop_file_header, sizeof(snoop_file_header_t));
+		if (!m_snoopFile)
+		{
+			PCPP_LOG_ERROR("Cannot read snoop file header for '" << m_FileName << "'");
+			m_snoopFile.close();
+			return false;
+		}
+
+		if (be64toh(snoop_file_header.identification_pattern) != 0x736e6f6f70000000 &&
+		    be32toh(snoop_file_header.version_number) == 2)
+			return false;
+
+		// From https://datatracker.ietf.org/doc/html/rfc1761
+		static const pcpp::LinkLayerType snoop_encap[] = {
+			LINKTYPE_ETHERNET,   /// IEEE 802.3
+			LINKTYPE_NULL,       /// IEEE 802.4 Token Bus
+			LINKTYPE_IEEE802_5,  /// IEEE 802.5
+			LINKTYPE_NULL,       /// IEEE 802.6 Metro Net
+			LINKTYPE_ETHERNET,   /// Ethernet
+			LINKTYPE_C_HDLC,     /// HDLC
+			LINKTYPE_NULL,       /// Character Synchronous, e.g. bisync
+			LINKTYPE_NULL,       /// IBM Channel-to-Channel
+			LINKTYPE_FDDI        /// FDDI
+		};
+		uint32_t datalink_type = be32toh(snoop_file_header.datalink_type);
+		if (datalink_type > ARRAY_SIZE(snoop_encap) - 1)
+		{
+			PCPP_LOG_ERROR("Cannot read data link type for '" << m_FileName << "'");
+			m_snoopFile.close();
+			return false;
+		}
+
+		m_PcapLinkLayerType = snoop_encap[datalink_type];
+
+		PCPP_LOG_DEBUG("Successfully opened file reader device for filename '" << m_FileName << "'");
+		m_DeviceOpened = true;
+		return true;
+	}
+
+	bool SnoopFileReaderDevice::getNextPacket(RawPacket& rawPacket)
+	{
+		if (m_DeviceOpened != true)
+		{
+			PCPP_LOG_ERROR("File device '" << m_FileName << "' not opened");
+			return false;
+		}
+		snoop_packet_header_t snoop_packet_header;
+		m_snoopFile.read((char*)&snoop_packet_header, sizeof(snoop_packet_header_t));
+		if (!m_snoopFile)
+		{
+			return false;
+		}
+		size_t packetSize = be32toh(snoop_packet_header.included_length);
+		if (packetSize > 15000)
+		{
+			return false;
+		}
+		std::unique_ptr<char[]> packetData = std::make_unique<char[]>(packetSize);
+		m_snoopFile.read(packetData.get(), packetSize);
+		if (!m_snoopFile)
+		{
+			return false;
+		}
+		timespec ts = { static_cast<time_t>(be32toh(snoop_packet_header.time_sec)),
+			            static_cast<long>(be32toh(snoop_packet_header.time_usec)) * 1000 };
+		if (!rawPacket.setRawData((const uint8_t*)packetData.release(), packetSize, ts,
+		                          static_cast<LinkLayerType>(m_PcapLinkLayerType)))
+		{
+			PCPP_LOG_ERROR("Couldn't set data to raw packet");
+			return false;
+		}
+		size_t pad = be32toh(snoop_packet_header.packet_record_length) -
+		             (sizeof(snoop_packet_header_t) + be32toh(snoop_packet_header.included_length));
+		m_snoopFile.ignore(pad);
+		if (!m_snoopFile)
+		{
+			return false;
+		}
+
+		reportPacketProcessed();
+		return true;
+	}
+
+	void SnoopFileReaderDevice::close()
+	{
+		m_snoopFile.close();
+		m_DeviceOpened = false;
+		PCPP_LOG_DEBUG("File reader closed for file '" << m_FileName << "'");
+	}
 }  // namespace pcpp

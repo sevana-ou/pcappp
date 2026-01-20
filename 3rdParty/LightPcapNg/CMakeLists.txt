@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.12)
 
 project(light_pcapng C)
 
@@ -23,8 +23,6 @@ add_library(
   LightPcapNg/src/light_platform.c
   LightPcapNg/src/light_zstd_compression.c
 )
-
-# set_property(TARGET light_pcapng PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 target_compile_definitions(light_pcapng PUBLIC -DUNIVERSAL)
 

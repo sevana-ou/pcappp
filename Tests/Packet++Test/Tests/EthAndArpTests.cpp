@@ -10,6 +10,8 @@
 #include "OUILookup.h"
 #include "SystemUtils.h"
 
+using pcpp_tests::utils::createPacketFromHexResource;
+
 PTF_TEST_CASE(OUILookup)
 {
 	pcpp::OUILookup lookupEngineJson;
@@ -89,12 +91,9 @@ PTF_TEST_CASE(EthPacketPointerCreation)
 
 PTF_TEST_CASE(EthAndArpPacketParsing)
 {
-	timeval time;
-	gettimeofday(&time, nullptr);
+	auto rawPacket1 = createPacketFromHexResource("PacketExamples/ArpResponsePacket.dat");
 
-	READ_FILE_AND_CREATE_PACKET(1, "PacketExamples/ArpResponsePacket.dat");
-
-	pcpp::Packet ethPacket(&rawPacket1);
+	pcpp::Packet ethPacket(rawPacket1.get());
 	PTF_ASSERT_TRUE(ethPacket.isPacketOfType(pcpp::Ethernet));
 	PTF_ASSERT_NOT_NULL(ethPacket.getLayerOfType<pcpp::EthLayer>());
 
@@ -120,41 +119,151 @@ PTF_TEST_CASE(EthAndArpPacketParsing)
 
 PTF_TEST_CASE(ArpPacketCreation)
 {
-	pcpp::MacAddress srcMac("6c:f0:49:b2:de:6e");
-	pcpp::MacAddress dstMac("ff:ff:ff:ff:ff:ff");
-	pcpp::EthLayer ethLayer(srcMac, dstMac, PCPP_ETHERTYPE_ARP);
+	{
+		auto const buffer = pcpp_tests::readFileIntoBuffer("PacketExamples/ArpRequestPacket.dat");
 
-	pcpp::ArpLayer arpLayer(pcpp::ARP_REQUEST, srcMac, srcMac, pcpp::IPv4Address("10.0.0.1"),
-	                        pcpp::IPv4Address("10.0.0.138"));
+		{
+			pcpp::MacAddress srcMac("6c:f0:49:b2:de:6e");
+			pcpp::MacAddress dstMac("ff:ff:ff:ff:ff:ff");
+			pcpp::EthLayer ethLayer(srcMac, dstMac, PCPP_ETHERTYPE_ARP);
+			pcpp::ArpLayer arpLayer(pcpp::ARP_REQUEST, srcMac, srcMac, pcpp::IPv4Address("10.0.0.1"),
+			                        pcpp::IPv4Address("10.0.0.138"));
 
-	pcpp::Packet arpRequestPacket(1);
-	PTF_ASSERT_TRUE(arpRequestPacket.addLayer(&ethLayer));
-	PTF_ASSERT_TRUE(arpRequestPacket.addLayer(&arpLayer));
-	arpRequestPacket.computeCalculateFields();
-	PTF_ASSERT_EQUAL(arpRequestPacket.getRawPacket()->getRawDataLen(), 42);
+			PTF_ASSERT_TRUE(arpLayer.getMessageType() == pcpp::ArpMessageType::Request);
 
-	pcpp::ArpLayer* pArpLayer = arpRequestPacket.getLayerOfType<pcpp::ArpLayer>();
-	PTF_ASSERT_NOT_NULL(pArpLayer);
+			pcpp::Packet arpRequestPacket(1);
 
-	pcpp::arphdr* arpHeader = pArpLayer->getArpHeader();
-	PTF_ASSERT_EQUAL(arpHeader->hardwareSize, 6);
-	PTF_ASSERT_EQUAL(arpHeader->protocolType, htobe16(PCPP_ETHERTYPE_IP));
+			PTF_ASSERT_TRUE(arpRequestPacket.addLayer(&ethLayer));
+			PTF_ASSERT_TRUE(arpRequestPacket.addLayer(&arpLayer));
+			arpRequestPacket.computeCalculateFields();
+			PTF_ASSERT_EQUAL(arpRequestPacket.getRawPacket()->getRawDataLen(), 42);
 
-	READ_FILE_INTO_BUFFER(1, "PacketExamples/ArpRequestPacket.dat");
+			pcpp::ArpLayer* pArpLayer = arpRequestPacket.getLayerOfType<pcpp::ArpLayer>();
+			PTF_ASSERT_NOT_NULL(pArpLayer);
 
-	PTF_ASSERT_EQUAL(bufferLength1, arpRequestPacket.getRawPacket()->getRawDataLen());
-	PTF_ASSERT_BUF_COMPARE(arpRequestPacket.getRawPacket()->getRawData(), buffer1, bufferLength1);
+			pcpp::arphdr* arpHeader = pArpLayer->getArpHeader();
+			PTF_ASSERT_EQUAL(arpHeader->hardwareSize, 6);
+			PTF_ASSERT_EQUAL(arpHeader->protocolType, htobe16(PCPP_ETHERTYPE_IP));
 
-	delete[] buffer1;
+			PTF_ASSERT_EQUAL(arpRequestPacket.getRawPacket()->getRawDataLen(), buffer.size());
+			PTF_ASSERT_BUF_COMPARE(arpRequestPacket.getRawPacket()->getRawData(), buffer.data(), buffer.size());
+		}
+
+		{
+			pcpp::MacAddress srcMac("6c:f0:49:b2:de:6e");
+			pcpp::IPv4Address srcIp("10.0.0.1");
+			pcpp::IPv4Address dstIp("10.0.0.138");
+
+			pcpp::EthLayer ethLayer(srcMac, pcpp::MacAddress::Broadcast, PCPP_ETHERTYPE_ARP);
+			pcpp::ArpLayer arpLayer(pcpp::ArpRequest(srcMac, srcIp, dstIp));
+
+			PTF_ASSERT_TRUE(arpLayer.getMessageType() == pcpp::ArpMessageType::Request);
+
+			pcpp::Packet argRequestPacket(1);
+			PTF_ASSERT_TRUE(argRequestPacket.addLayer(&ethLayer));
+			PTF_ASSERT_TRUE(argRequestPacket.addLayer(&arpLayer));
+
+			argRequestPacket.computeCalculateFields();
+			PTF_ASSERT_EQUAL(argRequestPacket.getRawPacket()->getRawDataLen(), 42);
+
+			pcpp::ArpLayer* pArpLayer = argRequestPacket.getLayerOfType<pcpp::ArpLayer>();
+			PTF_ASSERT_NOT_NULL(pArpLayer);
+
+			pcpp::arphdr* arpHeader = pArpLayer->getArpHeader();
+			PTF_ASSERT_EQUAL(arpHeader->hardwareSize, 6);
+			PTF_ASSERT_EQUAL(arpHeader->protocolType, htobe16(PCPP_ETHERTYPE_IP));
+
+			PTF_ASSERT_EQUAL(argRequestPacket.getRawPacket()->getRawDataLen(), buffer.size());
+			PTF_ASSERT_BUF_COMPARE(argRequestPacket.getRawPacket()->getRawData(), buffer.data(), buffer.size());
+		}
+	}
+
+	{
+		auto buffer = pcpp_tests::readFileIntoBuffer("PacketExamples/ArpResponsePacket.dat");
+
+		pcpp::MacAddress srcMac("30:46:9a:23:fb:fa");
+		pcpp::IPv4Address srcIp("10.0.0.138");
+		pcpp::MacAddress dstMac("6c:f0:49:b2:de:6e");
+		pcpp::IPv4Address dstIp("10.0.0.1");
+
+		pcpp::EthLayer ethLayer(pcpp::EthLayer(srcMac, dstMac, PCPP_ETHERTYPE_ARP));
+		pcpp::ArpLayer arpLayer(pcpp::ArpReply(srcMac, srcIp, dstMac, dstIp));
+
+		pcpp::Packet packet(1);
+		PTF_ASSERT_TRUE(packet.addLayer(&ethLayer));
+		PTF_ASSERT_TRUE(packet.addLayer(&arpLayer));
+
+		packet.computeCalculateFields();
+
+		PTF_ASSERT_EQUAL(arpLayer.getHeaderLen(), 28);
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->hardwareSize, 6);
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->protocolSize, 4);
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->hardwareType, htobe16(1));
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->protocolType, htobe16(PCPP_ETHERTYPE_IP));
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->opcode, htobe16(pcpp::ARP_REPLY));
+		PTF_ASSERT_TRUE(arpLayer.getMessageType() == pcpp::ArpMessageType::Reply);
+		PTF_ASSERT_EQUAL(arpLayer.getSenderMacAddress(), srcMac);
+		PTF_ASSERT_EQUAL(arpLayer.getSenderIpAddr(), srcIp);
+		PTF_ASSERT_EQUAL(arpLayer.getTargetMacAddress(), dstMac);
+		PTF_ASSERT_EQUAL(arpLayer.getTargetIpAddr(), dstIp);
+
+		PTF_ASSERT_EQUAL(packet.getRawPacket()->getRawDataLen(), 42);
+
+		pcpp::ArpLayer* pArpLayer = packet.getLayerOfType<pcpp::ArpLayer>();
+		PTF_ASSERT_NOT_NULL(pArpLayer);
+
+		PTF_ASSERT_EQUAL(buffer.size(), packet.getRawPacket()->getRawDataLen() + 18 /* ethernet trailer */);
+		PTF_ASSERT_BUF_COMPARE(packet.getRawPacket()->getRawData(), buffer.data(),
+		                       packet.getRawPacket()->getRawDataLen());
+	}
+
+	{
+		// TODO: Add an actual packet to test against.
+		pcpp::MacAddress srcMac("02:00:00:00:00:01");
+		pcpp::IPv4Address srcIp("10.0.0.1");
+
+		pcpp::ArpLayer arpLayer(pcpp::GratuitousArpRequest(srcMac, srcIp));
+		arpLayer.computeCalculateFields();
+
+		PTF_ASSERT_EQUAL(arpLayer.getHeaderLen(), 28);
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->hardwareSize, 6);
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->protocolSize, 4);
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->hardwareType, htobe16(1));
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->protocolType, htobe16(PCPP_ETHERTYPE_IP));
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->opcode, htobe16(pcpp::ARP_REQUEST));
+		PTF_ASSERT_TRUE(arpLayer.getMessageType() == pcpp::ArpMessageType::GratuitousRequest);
+		PTF_ASSERT_EQUAL(arpLayer.getSenderMacAddress(), srcMac);
+		PTF_ASSERT_EQUAL(arpLayer.getSenderIpAddr(), srcIp);
+		PTF_ASSERT_EQUAL(arpLayer.getTargetMacAddress(), pcpp::MacAddress::Broadcast);
+		PTF_ASSERT_EQUAL(arpLayer.getTargetIpAddr(), srcIp);
+	}
+
+	{
+		// TODO: Add an actual packet to test against.
+		pcpp::MacAddress srcMac("02:00:00:00:00:01");
+		pcpp::IPv4Address srcIp("10.0.0.1");
+
+		pcpp::ArpLayer arpLayer(pcpp::GratuitousArpReply(srcMac, srcIp));
+		arpLayer.computeCalculateFields();
+
+		PTF_ASSERT_EQUAL(arpLayer.getHeaderLen(), 28);
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->hardwareSize, 6);
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->protocolSize, 4);
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->hardwareType, htobe16(1));
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->protocolType, htobe16(PCPP_ETHERTYPE_IP));
+		PTF_ASSERT_EQUAL(arpLayer.getArpHeader()->opcode, htobe16(pcpp::ARP_REPLY));
+		PTF_ASSERT_TRUE(arpLayer.getMessageType() == pcpp::ArpMessageType::GratuitousReply);
+		PTF_ASSERT_EQUAL(arpLayer.getSenderMacAddress(), srcMac);
+		PTF_ASSERT_EQUAL(arpLayer.getSenderIpAddr(), srcIp);
+		PTF_ASSERT_EQUAL(arpLayer.getTargetMacAddress(), pcpp::MacAddress::Broadcast);
+		PTF_ASSERT_EQUAL(arpLayer.getTargetIpAddr(), srcIp);
+	}
 }  // ArpPacketCreation
 
 PTF_TEST_CASE(EthDot3LayerParsingTest)
 {
-	timeval time;
-	gettimeofday(&time, nullptr);
-
-	READ_FILE_AND_CREATE_PACKET(1, "PacketExamples/EthDot3.dat");
-	pcpp::Packet ethDot3Packet(&rawPacket1);
+	auto rawPacket1 = createPacketFromHexResource("PacketExamples/EthDot3.dat");
+	pcpp::Packet ethDot3Packet(rawPacket1.get());
 
 	PTF_ASSERT_TRUE(ethDot3Packet.isPacketOfType(pcpp::EthernetDot3));
 	pcpp::EthDot3Layer* ethDot3Layer = ethDot3Packet.getLayerOfType<pcpp::EthDot3Layer>();
@@ -170,11 +279,8 @@ PTF_TEST_CASE(EthDot3LayerParsingTest)
 
 PTF_TEST_CASE(EthDot3LayerCreateEditTest)
 {
-	timeval time;
-	gettimeofday(&time, nullptr);
-
-	READ_FILE_INTO_BUFFER(1, "PacketExamples/EthDot3.dat");
-	READ_FILE_INTO_BUFFER(2, "PacketExamples/EthDot3_2.dat");
+	auto resource1 = pcpp_tests::loadHexResourceToVector("PacketExamples/EthDot3.dat");
+	auto resource2 = pcpp_tests::loadHexResourceToVector("PacketExamples/EthDot3_2.dat");
 
 	// create a new EthDot3 packet
 
@@ -191,7 +297,7 @@ PTF_TEST_CASE(EthDot3LayerCreateEditTest)
 	PTF_ASSERT_TRUE(newEthDot3Packet.addLayer(&newPayloadLayer));
 	newEthDot3Packet.computeCalculateFields();
 
-	PTF_ASSERT_BUF_COMPARE(newEthDot3Packet.getRawPacket()->getRawData(), buffer1, bufferLength1);
+	PTF_ASSERT_BUF_COMPARE(newEthDot3Packet.getRawPacket()->getRawData(), resource1.data(), resource1.size());
 
 	// edit an EthDot3 packet
 
@@ -205,9 +311,6 @@ PTF_TEST_CASE(EthDot3LayerCreateEditTest)
 	PTF_ASSERT_TRUE(newEthDot3Packet.addLayer(newPayloadLayer2, true));
 	newEthDot3Packet.computeCalculateFields();
 
-	PTF_ASSERT_BUF_COMPARE(newEthDot3Packet.getRawPacket()->getRawData(), buffer2, bufferLength2);
-
-	delete[] buffer1;
-	delete[] buffer2;
+	PTF_ASSERT_BUF_COMPARE(newEthDot3Packet.getRawPacket()->getRawData(), resource2.data(), resource2.size());
 
 }  // EthDot3LayerCreateEditTest

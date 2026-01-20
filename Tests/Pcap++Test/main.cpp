@@ -143,8 +143,9 @@ int main(int argc, char* argv[])
 	          << "     https://github.com/cpputest/cpputest/issues/786#issuecomment-148921958" << std::endl;
 #endif
 
-	// The logger singleton looks like a memory leak. Invoke it before starting the memory check
-	pcpp::Logger::getInstance();
+	// The logger singleton looks like a memory leak. Invoke it before starting the memory check.
+	// Disables context pooling to avoid false positives in the memory leak check, as the contexts persist in the pool.
+	pcpp::Logger::getInstance().useContextPooling(false);
 
 	// cppcheck-suppress knownConditionTrueFalse
 	if (skipMemLeakCheck)
@@ -176,7 +177,7 @@ int main(int argc, char* argv[])
 
 	if (PcapTestGlobalArgs.debugMode)
 	{
-		pcpp::Logger::getInstance().setAllModulesToLogLevel(pcpp::Logger::Debug);
+		pcpp::Logger::getInstance().setAllModulesToLogLevel(pcpp::LogLevel::Debug);
 	}
 
 	std::cout << "PcapPlusPlus version: " << pcpp::getPcapPlusPlusVersionFull() << std::endl
@@ -209,11 +210,14 @@ int main(int argc, char* argv[])
 	PTF_RUN_TEST(TestIPv6Network, "no_network;ip");
 	PTF_RUN_TEST(TestIPNetwork, "no_network;ip");
 
+	PTF_RUN_TEST(TestObjectPool, "no_network");
+
 	PTF_RUN_TEST(TestLogger, "no_network;logger");
 	PTF_RUN_TEST(TestLoggerMultiThread, "no_network;logger;skip_mem_leak_check");
 
 	PTF_RUN_TEST(TestPcapFileReadWrite, "no_network;pcap");
-	PTF_RUN_TEST(TestPcapFilePrecision, "no_network;pcap");
+	PTF_RUN_TEST(TestPcapFileMicroPrecision, "no_network;pcap");
+	PTF_RUN_TEST(TestPcapFileNanoPrecision, "no_network;pcap");
 	PTF_RUN_TEST(TestPcapSllFileReadWrite, "no_network;pcap");
 	PTF_RUN_TEST(TestPcapSll2FileReadWrite, "no_network;pcap");
 	PTF_RUN_TEST(TestPcapRawIPFileReadWrite, "no_network;pcap");
@@ -298,6 +302,7 @@ int main(int argc, char* argv[])
 	PTF_RUN_TEST(TestIPFragMapOverflow, "no_network;ip_frag");
 	PTF_RUN_TEST(TestIPFragRemove, "no_network;ip_frag");
 	PTF_RUN_TEST(TestIPFragWithPadding, "no_network;ip_frag");
+	PTF_RUN_TEST(TestIPv4MalformedFragment, "no_network;ip_frag");
 
 	PTF_RUN_TEST(TestRawSockets, "raw_sockets");
 

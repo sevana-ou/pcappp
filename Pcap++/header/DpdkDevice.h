@@ -2,7 +2,6 @@
 
 // GCOVR_EXCL_START
 
-#include <pthread.h>
 #include <time.h>
 #include <vector>
 #include "MacAddress.h"
@@ -126,8 +125,8 @@ namespace pcpp
 	/// @param[in] device A pointer to the DpdkDevice who captured the packets
 	/// @param[in] userCookie The user cookie assigned by the user in DpdkDevice#startCaptureSingleThread() or
 	/// DpdkDevice#startCaptureMultiThreads
-	typedef void (*OnDpdkPacketsArriveCallback)(MBufRawPacket* packets, uint32_t numOfPackets, uint8_t threadId,
-	                                            DpdkDevice* device, void* userCookie);
+	using OnDpdkPacketsArriveCallback = void (*)(MBufRawPacket* packets, uint32_t numOfPackets, uint8_t threadId,
+	                                             DpdkDevice* device, void* userCookie);
 
 	/// @class DpdkDevice
 	/// Encapsulates a DPDK port and enables receiving and sending packets using DPDK as well as getting interface info
@@ -345,7 +344,7 @@ namespace pcpp
 			/// Total number of erroneous packets
 			uint64_t rxErroneousPackets;
 			/// Total number of RX mbuf allocation failures
-			uint64_t rxMbufAlocFailed;
+			uint64_t rxMbufAllocFailed;
 		};
 
 		virtual ~DpdkDevice();
@@ -405,7 +404,8 @@ namespace pcpp
 
 		/// Get the link status (link up/down, link speed and link duplex)
 		/// @param[out] linkStatus A reference to object the result shall be written to
-		void getLinkStatus(LinkStatus& linkStatus) const;
+		/// @return True if managed to fetch the link status and `linkStatus` was updated, false otherwise
+		bool getLinkStatus(LinkStatus& linkStatus) const;
 
 		/// @return The core ID used in this context
 		uint32_t getCurrentCoreId() const;
@@ -731,6 +731,11 @@ namespace pcpp
 		/// Close the DpdkDevice. When device is closed it's not possible work with it
 		void close() override;
 
+		bool isOpened() const override
+		{
+			return m_DeviceOpened;
+		}
+
 	private:
 		struct DpdkCoreConfiguration
 		{
@@ -768,6 +773,8 @@ namespace pcpp
 
 		uint64_t convertRssHfToDpdkRssHf(uint64_t rssHF) const;
 		uint64_t convertDpdkRssHfToRssHf(uint64_t dpdkRssHF) const;
+
+		bool m_DeviceOpened = false;
 
 		std::string m_DeviceName;
 		DpdkPMDType m_PMDType;

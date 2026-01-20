@@ -21,6 +21,7 @@
 #include "TcpLayer.h"
 #include "SSLLayer.h"
 #include "SSLHandshake.h"
+#include "Packet.h"
 #include "PcapPlusPlusVersion.h"
 #include "PcapLiveDeviceList.h"
 #include "PcapFileDevice.h"
@@ -296,7 +297,7 @@ void printStats(const TLSFingerprintingStats& stats, bool chFP, bool shFP)
 	// write a table of the 10 most common TLS fingerprints
 
 	// if user requested to extract ClientHello TLS fingerprints and there is data to show
-	if (chFP && stats.chFingerprints.size() > 0)
+	if (chFP && !stats.chFingerprints.empty())
 	{
 		if (stats.chFingerprints.size() > 10)
 			std::cout << "Top 10 ";
@@ -308,7 +309,7 @@ void printStats(const TLSFingerprintingStats& stats, bool chFP, bool shFP)
 	}
 
 	// if user requested to extract ServerHello TLS fingerprints and there is data to show
-	if (shFP && stats.shFingerprints.size() > 0)
+	if (shFP && !stats.shFingerprints.empty())
 	{
 		if (stats.shFingerprints.size() > 10)
 			std::cout << "Top 10 ";
@@ -462,7 +463,7 @@ void doTlsFingerprintingOnLiveTraffic(const std::string& interfaceNameOrIP, std:
                                       const std::string& separator, bool chFP, bool shFP, const std::string& bpfFilter)
 {
 	// extract pcap live device by interface name or IP address
-	pcpp::PcapLiveDevice* dev = pcpp::PcapLiveDeviceList::getInstance().getPcapLiveDeviceByIpOrName(interfaceNameOrIP);
+	pcpp::PcapLiveDevice* dev = pcpp::PcapLiveDeviceList::getInstance().getDeviceByIpOrName(interfaceNameOrIP);
 	if (dev == nullptr)
 		EXIT_WITH_ERROR("Couldn't find interface by given IP address or name");
 
@@ -516,7 +517,7 @@ void doTlsFingerprintingOnLiveTraffic(const std::string& interfaceNameOrIP, std:
 
 	// run in an endless loop until the user press ctrl+c
 	while (!shouldStop)
-		pcpp::multiPlatformSleep(1);
+		std::this_thread::sleep_for(std::chrono::seconds(1));
 
 	// stop capturing and close the live device
 	dev->stopCapture();

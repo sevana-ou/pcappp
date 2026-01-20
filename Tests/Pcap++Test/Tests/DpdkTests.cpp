@@ -6,6 +6,7 @@
 
 #ifdef USE_DPDK
 #	include <mutex>
+#	include <thread>
 #	include "Logger.h"
 #	include "PacketUtils.h"
 #	include "IPv4Layer.h"
@@ -57,7 +58,7 @@ int incSleep(int maxSleepTime, int minPacketCount, const DpdkPacketData& packetD
 	int totalSleepTime = 0;
 	while (totalSleepTime < maxSleepTime)
 	{
-		pcpp::multiPlatformSleep(1);
+		std::this_thread::sleep_for(std::chrono::seconds(1));
 		totalSleepTime += 1;
 		if (packetData.PacketCount > minPacketCount)
 			break;
@@ -72,7 +73,7 @@ int incSleepMultiThread(int maxSleepTime, DpdkPacketData packetData[], int total
 	int totalSleepTime = 0;
 	while (totalSleepTime < maxSleepTime)
 	{
-		pcpp::multiPlatformSleep(1);
+		std::this_thread::sleep_for(std::chrono::seconds(1));
 		totalSleepTime += 1;
 
 		int coresWithPacketCountNotZero = 0;
@@ -177,9 +178,9 @@ private:
 public:
 	DpdkTestWorkerThread()
 	{
-		m_DpdkDevice = NULL;
+		m_DpdkDevice = nullptr;
 		m_QueueId = -1;
-		m_QueueLock = NULL;
+		m_QueueLock = nullptr;
 		m_CoreId = -1;
 		m_Stop = false;
 		m_PacketCount = 0;
@@ -199,15 +200,13 @@ public:
 	{
 		if (!m_Initialized)
 		{
-			std::cout << "Error: Thread " << coreId << " was not initialized" << std::endl;
 			return false;
 		}
 
 		m_CoreId = coreId;
 
-		if (m_DpdkDevice == NULL)
+		if (m_DpdkDevice == nullptr)
 		{
-			std::cout << "Error: DpdkDevice is NULL";
 			return false;
 		}
 
@@ -224,14 +223,13 @@ public:
 			uint16_t packetsSent = m_DpdkDevice->sendPackets(mBufArr, packetReceived, m_QueueId);
 			if (packetsSent != packetReceived)
 			{
-				std::cout << "Error: Couldn't send all received packets on thread " << m_CoreId;
 				return false;
 			}
 		}
 
 		for (int i = 0; i < 32; i++)
 		{
-			if (mBufArr[i] != NULL)
+			if (mBufArr[i] != nullptr)
 				delete mBufArr[i];
 		}
 
@@ -331,7 +329,7 @@ PTF_TEST_CASE(TestDpdkDevice)
 	PTF_ASSERT_EQUAL(dev->getNumOfOpenedRxQueues(), 1);
 	PTF_ASSERT_EQUAL(dev->getNumOfOpenedTxQueues(), 1);
 	pcpp::DpdkDevice::LinkStatus linkStatus;
-	dev->getLinkStatus(linkStatus);
+	PTF_ASSERT_TRUE(dev->getLinkStatus(linkStatus));
 	PTF_ASSERT_TRUE(linkStatus.linkUp);
 	PTF_ASSERT_GREATER_THAN(linkStatus.linkSpeedMbps, 0);
 
@@ -665,7 +663,7 @@ PTF_TEST_CASE(TestDpdkDeviceWorkerThreads)
 		while (rxQueueId < numOfRxQueues)
 		{
 			dev->receivePackets(rawPacketVec, rxQueueId);
-			pcpp::multiPlatformSleep(1);
+			std::this_thread::sleep_for(std::chrono::seconds(1));
 			if (rawPacketVec.size() > 0)
 			{
 				isPacketRecvd = true;
@@ -693,7 +691,7 @@ PTF_TEST_CASE(TestDpdkDeviceWorkerThreads)
 		while (rxQueueId < numOfRxQueues)
 		{
 			mBufRawPacketArrLen = dev->receivePackets(mBufRawPacketArr, 32, rxQueueId);
-			pcpp::multiPlatformSleep(1);
+			std::this_thread::sleep_for(std::chrono::seconds(1));
 			if (mBufRawPacketArrLen > 0)
 			{
 				isPacketRecvd = true;
@@ -712,7 +710,7 @@ PTF_TEST_CASE(TestDpdkDeviceWorkerThreads)
 
 	for (int i = 0; i < 32; i++)
 	{
-		if (mBufRawPacketArr[i] != NULL)
+		if (mBufRawPacketArr[i] != nullptr)
 			delete mBufRawPacketArr[i];
 	}
 
@@ -726,7 +724,7 @@ PTF_TEST_CASE(TestDpdkDeviceWorkerThreads)
 		while (rxQueueId < numOfRxQueues)
 		{
 			packetArrLen = dev->receivePackets(packetArr, 32, rxQueueId);
-			pcpp::multiPlatformSleep(1);
+			std::this_thread::sleep_for(std::chrono::seconds(1));
 			if (packetArrLen > 0)
 			{
 				isPacketRecvd = true;
@@ -744,7 +742,7 @@ PTF_TEST_CASE(TestDpdkDeviceWorkerThreads)
 
 	for (int i = 0; i < 32; i++)
 	{
-		if (packetArr[i] != NULL)
+		if (packetArr[i] != nullptr)
 			delete packetArr[i];
 	}
 
@@ -797,7 +795,7 @@ PTF_TEST_CASE(TestDpdkDeviceWorkerThreads)
 			PTF_PRINT_VERBOSE("Bytes captured on RX queue #" << i << " according to stats: " << stats.rxStats[i].bytes);
 		}
 
-		pcpp::multiPlatformSleep(1);
+		std::this_thread::sleep_for(std::chrono::seconds(1));
 
 		if (stats.aggregatedRxStats.packets > curPackets)
 			break;
@@ -900,7 +898,7 @@ PTF_TEST_CASE(TestDpdkMbufRawPacket)
 		for (int i = 0; i < dev->getNumOfOpenedRxQueues(); i++)
 		{
 			dev->receivePackets(rawPacketVec, i);
-			pcpp::multiPlatformSleep(1);
+			std::this_thread::sleep_for(std::chrono::seconds(1));
 			for (pcpp::MBufRawPacketVector::VectorIterator iter = rawPacketVec.begin(); iter != rawPacketVec.end();
 			     iter++)
 			{
@@ -946,21 +944,21 @@ PTF_TEST_CASE(TestDpdkMbufRawPacket)
 	// Test packet manipulation
 	// ------------------------
 
-	pcpp::MBufRawPacket* rawPacketToManipulate = NULL;
+	pcpp::MBufRawPacket* rawPacketToManipulate = nullptr;
 	for (pcpp::MBufRawPacketVector::VectorIterator iter = rawPacketVec.begin(); iter != rawPacketVec.end(); iter++)
 	{
 		pcpp::Packet packet(*iter);
 		if ((packet.isPacketOfType(pcpp::TCP) || packet.isPacketOfType(pcpp::UDP)) && packet.isPacketOfType(pcpp::IPv4))
 		{
 			pcpp::TcpLayer* tcpLayer = packet.getLayerOfType<pcpp::TcpLayer>();
-			if (tcpLayer != NULL && tcpLayer->getNextLayer() != NULL)
+			if (tcpLayer != nullptr && tcpLayer->getNextLayer() != nullptr)
 			{
 				rawPacketToManipulate = (pcpp::MBufRawPacket*)*iter;
 				break;
 			}
 
 			pcpp::UdpLayer* udpLayer = packet.getLayerOfType<pcpp::UdpLayer>();
-			if (udpLayer != NULL && udpLayer->getNextLayer() != NULL)
+			if (udpLayer != nullptr && udpLayer->getNextLayer() != nullptr)
 			{
 				rawPacketToManipulate = (pcpp::MBufRawPacket*)*iter;
 				break;

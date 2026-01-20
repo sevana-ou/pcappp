@@ -1,6 +1,7 @@
 #pragma once
 
 #include <iomanip>
+#include <cstring>
 #include <iostream>
 #include "memplumber.h"
 #include "PcppTestFrameworkCommon.h"
@@ -202,7 +203,7 @@
 	}
 
 #define PTF_ASSERT_NOT_NULL(exp)                                                                                       \
-	if ((exp) == NULL)                                                                                                 \
+	if ((exp) == nullptr)                                                                                              \
 	{                                                                                                                  \
 		PTF_PRINT_ASSERTION("FAILED", "NOT NULL") << "   [" << #exp << "] is NULL" << std::endl;                       \
 		ptfResult = PTF_RESULT_FAILED;                                                                                 \
@@ -210,7 +211,7 @@
 	}
 
 #define PTF_ASSERT_NULL(exp)                                                                                           \
-	if ((exp) != NULL)                                                                                                 \
+	if ((exp) != nullptr)                                                                                              \
 	{                                                                                                                  \
 		PTF_PRINT_ASSERTION("FAILED", "NULL") << "   [" << #exp << "] is not NULL" << std::endl;                       \
 		ptfResult = PTF_RESULT_FAILED;                                                                                 \
@@ -220,7 +221,7 @@
 #define PTF_ASSERT_RAISES(expression, exception_type, message)                                                         \
 	{                                                                                                                  \
 		auto rightExceptionCaught = false;                                                                             \
-		std::string messageCaught = "";                                                                                \
+		std::string messageCaught;                                                                                     \
 		try                                                                                                            \
 		{                                                                                                              \
 			_PTF_MSVC_SUPPRESS_C26444                                                                                  \

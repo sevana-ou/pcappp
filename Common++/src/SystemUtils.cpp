@@ -12,6 +12,7 @@
 #include <cstring>
 #include <csignal>
 #include <sys/stat.h>
+#include <thread>
 #if defined(__APPLE__)
 #	include <mach/clock.h>
 #	include <mach/mach.h>
@@ -30,22 +31,18 @@
 #endif
 
 #ifdef _MSC_VER
+#	include <chrono>
 int gettimeofday(struct timeval* tp, struct timezone* tzp)
 {
-	// Note: some broken versions only have 8 trailing zero's, the correct epoch has 9 trailing zero's
-	static const uint64_t EPOCH = ((uint64_t)116444736000000000ULL);
 
-	SYSTEMTIME system_time;
-	FILETIME file_time;
-	uint64_t time;
+	auto now = std::chrono::system_clock::now();
+	auto duration = now.time_since_epoch();
 
-	GetSystemTime(&system_time);
-	SystemTimeToFileTime(&system_time, &file_time);
-	time = ((uint64_t)file_time.dwLowDateTime);
-	time += ((uint64_t)file_time.dwHighDateTime) << 32;
+	auto seconds = std::chrono::duration_cast<std::chrono::seconds>(duration);
+	auto microseconds = std::chrono::duration_cast<std::chrono::microseconds>(duration - seconds);
 
-	tp->tv_sec = (long)((time - EPOCH) / 10000000L);
-	tp->tv_usec = (long)(system_time.wMilliseconds * 1000);
+	tp->tv_sec = static_cast<long>(seconds.count());
+	tp->tv_usec = static_cast<long>(microseconds.count());
 	return 0;
 }
 #endif
@@ -59,7 +56,7 @@ namespace
 	/// A deleter that cleans up a FILE handle using pclose.
 	struct PcloseDeleter
 	{
-		void operator()(FILE* ptr) const
+		void operator()(FILE* ptr) const noexcept
 		{
 			PCLOSE(ptr);
 		}
@@ -121,13 +118,13 @@ namespace pcpp
 		GetSystemInfo(&sysinfo);
 		return sysinfo.dwNumberOfProcessors;
 #else
-		return sysconf(_SC_NPROCESSORS_ONLN);
+		return static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN));
 #endif
 	}
 
 	CoreMask getCoreMaskForAllMachineCores()
 	{
-		int numOfCores = getNumOfCores() < 32 ? getNumOfCores() : 32;
+		const int numOfCores = getNumOfCores() < 32 ? getNumOfCores() : 32;
 		CoreMask result = 0;
 		for (int i = 0; i < numOfCores; i++)
 		{
@@ -163,128 +160,84 @@ namespace pcpp
 
 	void createCoreVectorFromCoreMask(CoreMask coreMask, std::vector<SystemCore>& resultVec)
 	{
-		int i = 0;
+		int idx = 0;
 		while (coreMask != 0)
 		{
-			if (1 & coreMask)
+			if ((1 & coreMask) != 0U)
 			{
-				resultVec.push_back(SystemCores::IdToSystemCore[i]);
+				resultVec.push_back(SystemCores::IdToSystemCore[idx]);
 			}
 
 			coreMask = coreMask >> 1;
-			i++;
+			++idx;
 		}
 	}
 
 	std::string executeShellCommand(const std::string& command)
 	{
-		std::unique_ptr<FILE, PcloseDeleter> pipe = std::unique_ptr<FILE, PcloseDeleter>(POPEN(command.c_str(), "r"));
+		const std::unique_ptr<FILE, PcloseDeleter> pipe =
+		    std::unique_ptr<FILE, PcloseDeleter>(POPEN(command.c_str(), "r"));
 		if (!pipe)
 		{
 			throw std::runtime_error("Error executing command: " + command);
 		}
 
-		std::array<char, 128> buffer;
+		std::array<char, 128> buffer{};
 		std::string result;
-		while (!feof(pipe.get()))
+		while (feof(pipe.get()) == 0)
 		{
 			if (fgets(buffer.data(), buffer.size(), pipe.get()) != nullptr)
+			{
 				result += buffer.data();  // Using the C-string overload of string append.
+			}
 		}
 		return result;
 	}
 
 	bool directoryExists(const std::string& dirPath)
 	{
-		struct stat info;
+		struct stat info{};
 
 		if (stat(dirPath.c_str(), &info) != 0)
+		{
 			return false;
-		else if (info.st_mode & S_IFDIR)
-			return true;
-		else
-			return false;
+		}
+		return (info.st_mode & S_IFDIR) != 0;
 	}
 
 	int clockGetTime(long& sec, long& nsec)
 	{
-		sec = 0;
-		nsec = 0;
+		using namespace std::chrono;
 
+		auto now = system_clock::now();
+		auto duration = now.time_since_epoch();
+
+		auto secondsDuration = duration_cast<seconds>(duration);
+		auto nanosecondsDuration = duration_cast<nanoseconds>(duration - secondsDuration);
+
+		sec = static_cast<long>(secondsDuration.count());
+		nsec = static_cast<long>(nanosecondsDuration.count());
+
+		return 0;
+	}
+
+	time_t mkUtcTime(std::tm& time)
+	{
 #if defined(_WIN32)
-
-#	define CLOCK_GETTIME_BILLION (1E9)
-
-		static BOOL clock_gettime_first_time = 1;
-		static LARGE_INTEGER clock_gettime_counts_per_sec;
-
-		LARGE_INTEGER count;
-
-		if (clock_gettime_first_time)
-		{
-			clock_gettime_first_time = 0;
-
-			if (0 == QueryPerformanceFrequency(&clock_gettime_counts_per_sec))
-			{
-				clock_gettime_counts_per_sec.QuadPart = 0;
-			}
-		}
-
-		if ((clock_gettime_counts_per_sec.QuadPart <= 0) || (0 == QueryPerformanceCounter(&count)))
-		{
-			return -1;
-		}
-
-		sec = count.QuadPart / clock_gettime_counts_per_sec.QuadPart;
-		nsec = ((count.QuadPart % clock_gettime_counts_per_sec.QuadPart) * CLOCK_GETTIME_BILLION) /
-		       clock_gettime_counts_per_sec.QuadPart;
-
-		return 0;
-
-#elif defined(__APPLE__)
-
-		clock_serv_t cclock;
-		mach_timespec_t mts;
-		host_get_clock_service(mach_host_self(), CALENDAR_CLOCK, &cclock);
-		clock_get_time(cclock, &mts);
-		mach_port_deallocate(mach_task_self(), cclock);
-		sec = mts.tv_sec;
-		nsec = mts.tv_nsec;
-
-		return 0;
-
-#else  // Linux
-
-#	include <time.h>
-
-		timespec ts;
-		int res = clock_gettime(CLOCK_REALTIME, &ts);
-		if (res == 0)
-		{
-			sec = ts.tv_sec;
-			nsec = ts.tv_nsec;
-		}
-		return res;
-
+		return _mkgmtime(&time);
+#else
+		return timegm(&time);
 #endif
 	}
 
 	void multiPlatformSleep(uint32_t seconds)
 	{
-#if defined(_WIN32)
-		Sleep(seconds * 1000);
-#else
-		sleep(seconds);
-#endif
+		std::this_thread::sleep_for(std::chrono::seconds(seconds));
 	}
 
 	void multiPlatformMSleep(uint32_t milliseconds)
 	{
-#if defined(_WIN32)
-		Sleep(milliseconds);
-#else
-		usleep(milliseconds * 1000);
-#endif
+		std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
 	}
 
 	uint16_t hostToNet16(uint16_t host)
@@ -344,8 +297,10 @@ namespace pcpp
 			const std::lock_guard<std::mutex> lock(UnixLinuxHandlerRoutineMutex);
 
 			if (ApplicationEventHandler::getInstance().m_ApplicationInterruptedHandler != nullptr)
+			{
 				ApplicationEventHandler::getInstance().m_ApplicationInterruptedHandler(
 				    ApplicationEventHandler::getInstance().m_ApplicationInterruptedCookie);
+			}
 
 			ApplicationEventHandler::getInstance().m_ApplicationInterruptedHandler = nullptr;
 
@@ -369,9 +324,9 @@ namespace pcpp
 		m_ApplicationInterruptedCookie = cookie;
 
 #if defined(_WIN32)
-		SetConsoleCtrlHandler((PHANDLER_ROUTINE)handlerRoutine, TRUE);
+		SetConsoleCtrlHandler(reinterpret_cast<PHANDLER_ROUTINE>(handlerRoutine), TRUE);
 #else
-		struct sigaction action;
+		struct sigaction action{};
 		memset(&action, 0, sizeof(struct sigaction));
 		action.sa_handler = handlerRoutine;
 		sigemptyset(&action.sa_mask);

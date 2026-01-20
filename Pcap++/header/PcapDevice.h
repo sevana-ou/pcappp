@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Device.h"
+#include "DeprecationUtils.h"
 
 // forward declaration for the pcap descriptor defined in pcap.h
 struct pcap;
@@ -18,6 +19,18 @@ namespace pcpp
 
 	namespace internal
 	{
+		/// @struct PcapStats
+		/// A container for pcap device statistics
+		struct PcapStats
+		{
+			/// Number of packets received
+			uint64_t packetsRecv;
+			/// Number of packets dropped
+			uint64_t packetsDrop;
+			/// number of packets dropped by interface (not supported on all platforms)
+			uint64_t packetsDropByInterface;
+		};
+
 		/// @class PcapHandle
 		/// @brief A wrapper class for pcap_t* which is the libpcap packet capture descriptor.
 		/// This class is used to manage the lifecycle of the pcap_t* object
@@ -65,6 +78,26 @@ namespace pcpp
 			/// @remarks The returned view is only valid until the next call to a pcap function.
 			char const* getLastError() const noexcept;
 
+			/// @brief Sets a filter on the handle. Only packets that match the filter will be captured by the handle.
+			///
+			/// The filter uses Berkeley Packet Filter (BPF) syntax (http://biot.com/capstats/bpf.html).
+			///
+			/// @param[in] filter The filter to set in Berkeley Packet Filter (BPF) syntax.
+			/// @return True if the filter was set successfully, false otherwise.
+			bool setFilter(std::string const& filter);
+
+			/// @brief Clears the filter currently set on the handle.
+			/// @return True if the filter was removed successfully or if no filter was set, false otherwise.
+			bool clearFilter();
+
+			/// @brief Retrieves statistics from the pcap handle.
+			///
+			/// The function internally calls pcap_stats() to retrieve the statistics and only works on live devices.
+			///
+			/// @param stats Structure to store the statistics.
+			/// @return True if the statistics were retrieved successfully, false otherwise.
+			bool getStatistics(PcapStats& stats) const;
+
 			/// @return True if the handle is not null, false otherwise.
 			explicit operator bool() const noexcept
 			{
@@ -85,36 +118,36 @@ namespace pcpp
 		};
 	}  // namespace internal
 
+	/// @brief An interface for providing Pcap-based device statistics
+	class IPcapStatisticsProvider
+	{
+	public:
+		virtual ~IPcapStatisticsProvider() = default;
+
+		using PcapStats = internal::PcapStats;
+
+		/// @brief Get statistics from the device
+		/// @return An object containing the stats
+		PcapStats getStatistics() const;
+
+		/// Get statistics from the device
+		/// @param[out] stats An object containing the stats
+		virtual void getStatistics(PcapStats& stats) const = 0;
+	};
+
 	/// @class IPcapDevice
 	/// An abstract class representing all libpcap-based packet capturing devices: files, libPcap, WinPcap/Npcap and
 	/// RemoteCapture. This class is abstract and cannot be instantiated
-	class IPcapDevice : public IDevice, public IFilterableDevice
+	class IPcapDevice : public IFilterableDevice, public IPcapStatisticsProvider
 	{
 	protected:
 		internal::PcapHandle m_PcapDescriptor;
 
 		// c'tor should not be public
-		IPcapDevice() : IDevice()
-		{}
+		IPcapDevice() = default;
 
 	public:
-		/// @struct PcapStats
-		/// A container for pcap device statistics
-		struct PcapStats
-		{
-			/// Number of packets received
-			uint64_t packetsRecv;
-			/// Number of packets dropped
-			uint64_t packetsDrop;
-			/// number of packets dropped by interface (not supported on all platforms)
-			uint64_t packetsDropByInterface;
-		};
-
-		virtual ~IPcapDevice();
-
-		/// Get statistics from the device
-		/// @param[out] stats An object containing the stats
-		virtual void getStatistics(PcapStats& stats) const = 0;
+		virtual ~IPcapDevice() = default;
 
 		/// A static method for retrieving pcap lib (libpcap/WinPcap/etc.) version information. This method is actually
 		/// a wrapper for [pcap_lib_version()](https://www.tcpdump.org/manpages/pcap_lib_version.3pcap.html)
@@ -126,22 +159,11 @@ namespace pcpp
 		/// @param[in] filter A filter class to test against
 		/// @param[in] rawPacket A pointer to the raw packet to match the filter with
 		/// @return True if raw packet matches the filter or false otherwise
+		/// @deprecated This method is deprecated, use GeneralFilter::matches(...) method directly.
+		PCPP_DEPRECATED("Prefer GeneralFilter::matches(...) method directly.")
 		static bool matchPacketWithFilter(GeneralFilter& filter, RawPacket* rawPacket);
 
-		// implement abstract methods
-
-		using IFilterableDevice::setFilter;
-
-		/// Set a filter for the device. When implemented by the device, only packets that match the filter will be
-		/// received. Please note that when the device is closed the filter is reset so when reopening the device you
-		/// need to call this method again in order to reactivate the filter
-		/// @param[in] filterAsString The filter to be set in Berkeley Packet Filter (BPF) syntax
-		/// (http://biot.com/capstats/bpf.html)
-		/// @return True if filter set successfully, false otherwise
-		virtual bool setFilter(std::string filterAsString);
-
-		/// Clear the filter currently set on device
-		/// @return True if filter was removed successfully or if no filter was set, false otherwise
-		bool clearFilter();
+	protected:
+		bool doUpdateFilter(std::string const* filterAsString) override;
 	};
 }  // namespace pcpp

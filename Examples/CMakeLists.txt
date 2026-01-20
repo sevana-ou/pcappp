@@ -4,8 +4,8 @@ project(PcapPlusPlusExamples)
 
 set(CMAKE_PROJECT_HOMEPAGE_URL "https://pcapplusplus.github.io/")
 
-# Set C++11
-set(CMAKE_CXX_STANDARD 11)
+# Set C++14
+set(CMAKE_CXX_STANDARD 14)
 # popen()/pclose() are not C++ standards
 set(CMAKE_CXX_EXTENSIONS ON)
 
@@ -35,6 +35,7 @@ add_subdirectory(PcapSplitter)
 add_subdirectory(SSLAnalyzer)
 add_subdirectory(TcpReassembly)
 add_subdirectory(TLSFingerprinting)
+add_subdirectory(X509Toolkit)
 
 if(PCAPPP_BUILD_TUTORIALS)
   set(PCAPPP_BINARY_TUTORIAL_DIR ${CMAKE_BINARY_DIR}/tutorials_bin)

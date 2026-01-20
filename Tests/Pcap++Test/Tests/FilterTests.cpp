@@ -7,8 +7,10 @@
 #include "IPv6Layer.h"
 #include "TcpLayer.h"
 #include "UdpLayer.h"
+#include "Packet.h"
 #include "PcapLiveDeviceList.h"
 #include "PcapFileDevice.h"
+#include "Logger.h"
 #include "../Common/GlobalTestArgs.h"
 #include "../Common/PcapFileNamesDef.h"
 #include "../Common/TestUtils.h"
@@ -25,7 +27,7 @@ static int incSleep(const pcpp::RawPacketVector& capturedPackets, size_t expecte
 			return totalSleepTime;
 		}
 
-		pcpp::multiPlatformSleep(1);
+		std::this_thread::sleep_for(std::chrono::seconds(1));
 		totalSleepTime += 1;
 	}
 
@@ -36,7 +38,7 @@ PTF_TEST_CASE(TestPcapFiltersLive)
 {
 	pcpp::PcapLiveDevice* liveDev = nullptr;
 	pcpp::IPv4Address ipToSearch(PcapTestGlobalArgs.ipToSendReceivePackets.c_str());
-	liveDev = pcpp::PcapLiveDeviceList::getInstance().getPcapLiveDeviceByIp(ipToSearch);
+	liveDev = pcpp::PcapLiveDeviceList::getInstance().getDeviceByIp(ipToSearch);
 	PTF_ASSERT_NOT_NULL(liveDev);
 
 	std::string filterAsString;
@@ -207,7 +209,9 @@ PTF_TEST_CASE(TestPcapFilters_General_BPFStr)
 
 	// Try to make an invalid filter
 	pcpp::BPFStringFilter badFilter("This is not a valid filter");
+	pcpp::Logger::getInstance().suppressLogs();
 	PTF_ASSERT_FALSE(badFilter.verifyFilter());
+	pcpp::Logger::getInstance().enableLogs();
 
 	// Test stolen from MacAddress test below
 	pcpp::MacAddress macAddr("00:13:c3:df:ae:18");
@@ -221,12 +225,12 @@ PTF_TEST_CASE(TestPcapFilters_General_BPFStr)
 
 	int validCounter = 0;
 
-	for (pcpp::RawPacketVector::VectorIterator iter = rawPacketVec.begin(); iter != rawPacketVec.end(); iter++)
+	for (auto* rawPacketPtr : rawPacketVec)
 	{
-		if (bpfStringFilter.matchPacketWithFilter(*iter))
+		if (bpfStringFilter.matches(*rawPacketPtr))
 		{
 			++validCounter;
-			pcpp::Packet packet(*iter);
+			pcpp::Packet packet(rawPacketPtr);
 			pcpp::EthLayer* ethLayer = packet.getLayerOfType<pcpp::EthLayer>();
 			PTF_ASSERT_EQUAL(ethLayer->getDestMac(), macAddr);
 		}
@@ -246,12 +250,14 @@ PTF_TEST_CASE(TestPcapFilters_MatchStatic)
 	fileReaderDev.close();
 
 	//	Test empty BPFstring (the "ALL" filter) in combination with a "-" (example wrong filter)
-	for (pcpp::RawPacketVector::VectorIterator iter = rawPacketVec.begin(); iter != rawPacketVec.end(); iter++)
+	for (auto* rawPacketPtr : rawPacketVec)
 	{
 		pcpp::BPFStringFilter emptyFilter("");
-		PTF_ASSERT_TRUE(emptyFilter.matchPacketWithFilter(*iter));
+		PTF_ASSERT_TRUE(emptyFilter.matches(*rawPacketPtr));
 		pcpp::BPFStringFilter wrongFilter("-");
-		PTF_ASSERT_FALSE(wrongFilter.matchPacketWithFilter(*iter));
+		pcpp::Logger::getInstance().suppressLogs();
+		PTF_ASSERT_FALSE(wrongFilter.matches(*rawPacketPtr));
+		pcpp::Logger::getInstance().enableLogs();
 	}
 
 	rawPacketVec.clear();
@@ -809,7 +815,7 @@ PTF_TEST_CASE(TestPcapFiltersOffline)
 
 PTF_TEST_CASE(TestPcapFilters_LinkLayer)
 {
-	// check if matchPacketWithFilter work properly for packets with different LinkLayerType
+	// check if GeneralFilter::matches(...) work properly for packets with different LinkLayerType
 
 	// pcpp::LINKTYPE_DLT_RAW1 layer
 	pcpp::PcapFileReaderDevice fileReaderDev1(RAW_IP_PCAP_PATH);
@@ -819,16 +825,16 @@ PTF_TEST_CASE(TestPcapFilters_LinkLayer)
 	fileReaderDev1.close();
 
 	int validCounter = 0;
-	for (pcpp::RawPacketVector::VectorIterator iter = rawPacketVec.begin(); iter != rawPacketVec.end(); iter++)
+	for (auto* rawPacketPtr : rawPacketVec)
 	{
-		pcpp::Packet packet(*iter);
+		pcpp::Packet packet(rawPacketPtr);
 		if (pcpp::IPv4Layer* ip4layer = packet.getLayerOfType<pcpp::IPv4Layer>())
 		{
 			pcpp::BPFStringFilter bpfStringFilter(
 			    "host " + ip4layer->getDstIPAddress().toString());  // checking against real filter, not the "" filter
-			if (bpfStringFilter.matchPacketWithFilter(*iter))
+			if (bpfStringFilter.matches(*rawPacketPtr))
 			{
-				if ((*iter)->getLinkLayerType() == pcpp::LINKTYPE_DLT_RAW1)
+				if (rawPacketPtr->getLinkLayerType() == pcpp::LINKTYPE_DLT_RAW1)
 				{
 					++validCounter;
 				}
@@ -845,16 +851,16 @@ PTF_TEST_CASE(TestPcapFilters_LinkLayer)
 	fileReaderDev2.close();
 
 	validCounter = 0;
-	for (pcpp::RawPacketVector::VectorIterator iter = rawPacketVec.begin(); iter != rawPacketVec.end(); iter++)
+	for (auto* rawPacketPtr : rawPacketVec)
 	{
-		pcpp::Packet packet(*iter);
+		pcpp::Packet packet(rawPacketPtr);
 		if (pcpp::IPv4Layer* ip4layer = packet.getLayerOfType<pcpp::IPv4Layer>())
 		{
 			pcpp::BPFStringFilter bpfStringFilter(
 			    "host " + ip4layer->getDstIPAddress().toString());  // checking against real filter, not the "" filter
-			if (bpfStringFilter.matchPacketWithFilter(*iter))
+			if (bpfStringFilter.matches(*rawPacketPtr))
 			{
-				if ((*iter)->getLinkLayerType() == pcpp::LINKTYPE_LINUX_SLL)
+				if (rawPacketPtr->getLinkLayerType() == pcpp::LINKTYPE_LINUX_SLL)
 				{
 					++validCounter;
 				}
@@ -871,16 +877,16 @@ PTF_TEST_CASE(TestPcapFilters_LinkLayer)
 	fileReaderDev3.close();
 
 	validCounter = 0;
-	for (pcpp::RawPacketVector::VectorIterator iter = rawPacketVec.begin(); iter != rawPacketVec.end(); iter++)
+	for (auto* rawPacketPtr : rawPacketVec)
 	{
-		pcpp::Packet packet(*iter);
+		pcpp::Packet packet(rawPacketPtr);
 		if (pcpp::IPv4Layer* ip4layer = packet.getLayerOfType<pcpp::IPv4Layer>())
 		{
 			pcpp::BPFStringFilter bpfStringFilter(
 			    "host " + ip4layer->getDstIPAddress().toString());  // checking against real filter, not the "" filter
-			if (bpfStringFilter.matchPacketWithFilter(*iter))
+			if (bpfStringFilter.matches(*rawPacketPtr))
 			{
-				if ((*iter)->getLinkLayerType() == pcpp::LINKTYPE_ETHERNET)
+				if (rawPacketPtr->getLinkLayerType() == pcpp::LINKTYPE_ETHERNET)
 				{
 					++validCounter;
 				}
