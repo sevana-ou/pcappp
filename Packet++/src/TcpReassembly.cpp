@@ -7,13 +7,15 @@
 #include "Logger.h"
 #include <sstream>
 #include <vector>
+#include <iostream>
+
 #include "EndianPortable.h"
 #include "TimespecTimeval.h"
 #ifdef _MSC_VER
 #	include <time.h>
 #endif
 
-#define PURGE_FREQ_SECS 1
+#define PURGE_FREQ_SECS 0
 
 #define SEQ_LT(a, b) ((int32_t)((a) - (b)) < 0)
 #define SEQ_LEQ(a, b) ((int32_t)((a) - (b)) <= 0)
@@ -38,7 +40,7 @@ namespace pcpp
 		return out;
 	}
 
-	std::chrono::time_point<std::chrono::high_resolution_clock> timespecToTimePoint(const timespec& in)
+    std::chrono::time_point<std::chrono::high_resolution_clock> timespecToTimePoint(const timespec& in)
 	{
 		auto duration = std::chrono::duration_cast<std::chrono::high_resolution_clock::duration>(
 		    std::chrono::seconds(in.tv_sec) + std::chrono::nanoseconds(in.tv_nsec));
@@ -71,7 +73,7 @@ namespace pcpp
 		m_UserCookie = userCookie;
 		m_OnConnStart = onConnectionStartCallback;
 		m_OnConnEnd = onConnectionEndCallback;
-		m_ClosedConnectionDelay = (config.closedConnectionDelay > 0) ? config.closedConnectionDelay : 5;
+        m_ClosedConnectionDelay = config.closedConnectionDelay;
 		m_RemoveConnInfo = config.removeConnInfo;
 		m_MaxNumToClean = (config.removeConnInfo == true && config.maxNumToClean == 0) ? 30 : config.maxNumToClean;
 		m_MaxOutOfOrderFragments = config.maxOutOfOrderFragments;
@@ -81,12 +83,22 @@ namespace pcpp
 
 	TcpReassembly::ReassemblyStatus TcpReassembly::reassemblePacket(Packet& tcpData)
 	{
+		// automatic cleanup
+		if (m_RemoveConnInfo == true)
+		{
+			if (time(nullptr) >= m_PurgeTimepoint)
+			{
+				purgeClosedConnections();
+				m_PurgeTimepoint = time(nullptr) + PURGE_FREQ_SECS;
+			}
+		}
+
 		// calculate packet's source and dest IP address
 		IPAddress srcIP, dstIP;
 
 		if (tcpData.isPacketOfType(IP))
 		{
-			const IPLayer* ipLayer = tcpData.getLayerOfType<IPLayer>();
+            const IPLayer* ipLayer = tcpData.getLayerOfType<IPLayer>(true); // It is changed in my version - reversed order here
 			srcIP = ipLayer->getSrcIPAddress();
 			dstIP = ipLayer->getDstIPAddress();
 		}
@@ -110,28 +122,6 @@ namespace pcpp
 			return NonTcpPacket;
 		}
 
-		// calculate flow key for this packet
-		uint32_t flowKey = hash5Tuple(&tcpData);
-
-		// time stamp for this packet
-		auto currTime = timespecToTimePoint(tcpData.getRawPacket()->getPacketTimeStamp());
-
-		return reassembleLayer(tcpLayer, srcIP, dstIP, flowKey, currTime);
-	}
-
-	TcpReassembly::ReassemblyStatus TcpReassembly::reassembleLayer(TcpLayer* tcpLayer, const IPAddress& srcIP, const IPAddress& dstIP, uint32_t flowKey,
-																   std::chrono::time_point<std::chrono::high_resolution_clock> currTime)
-	{
-		// automatic cleanup
-		if (m_RemoveConnInfo == true)
-		{
-			if (time(nullptr) >= m_PurgeTimepoint)
-			{
-				purgeClosedConnections();
-				m_PurgeTimepoint = time(nullptr) + PURGE_FREQ_SECS;
-			}
-		}
-
 		ReassemblyStatus status = TcpMessageHandled;
 
 		// set the TCP payload size
@@ -142,15 +132,22 @@ namespace pcpp
 		bool isRst = (tcpLayer->getTcpHeader()->rstFlag == 1);
 		bool isFinOrRst = isFin || isRst;
 
+        // calculate flow key for this packet
+        uint32_t flowKey = hash5Tuple(&tcpData);
+
 		// ignore ACK packets or TCP packets with no payload (except for SYN, FIN or RST packets which we'll later need)
 		if (tcpPayloadSize == 0 && tcpLayer->getTcpHeader()->synFlag == 0 && !isFinOrRst)
 		{
-            std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP ignore flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
+            // std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP ignore flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 			return Ignore_PacketWithNoData;
 		}
 
-        std::cout << __PRETTY_FUNCTION__ << std::endl << "TCP fragment flow key: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
+        // std::cout << __PRETTY_FUNCTION__ << std::endl << "TCP fragment flow key: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 		TcpReassemblyData* tcpReassemblyData = nullptr;
+
+
+		// time stamp for this packet
+		auto currTime = timespecToTimePoint(tcpData.getRawPacket()->getPacketTimeStamp());
 
 		// find the connection in the connection map
 		auto iter = m_ConnectionList.find(flowKey);
@@ -171,7 +168,7 @@ namespace pcpp
 
 			m_ConnectionInfo[flowKey] = tcpReassemblyData->connData;
 
-            std::cout << __PRETTY_FUNCTION__ << std::endl << "TCP connection detected flowkey: " << flowKey << std::endl << std::endl;
+            // std::cout << __PRETTY_FUNCTION__ << std::endl << "TCP connection detected flowkey: " << flowKey << std::endl << std::endl;
 			// fire connection start callback
 			if (m_OnConnStart != nullptr)
 				m_OnConnStart(tcpReassemblyData->connData, m_UserCookie);
@@ -328,10 +325,10 @@ namespace pcpp
 			if (tcpLayer->getTcpHeader()->synFlag != 0)
 				tcpReassemblyData->twoSides[sideIndex].sequence++;
 
-            std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP payload flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
+            // std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP payload flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 			// send data to the callback
 			if (tcpPayloadSize != 0 && m_OnMessageReadyCallback != nullptr)
-			{                
+			{
 				TcpStreamData streamData(tcpLayer->getLayerPayload(), tcpPayloadSize, 0, tcpReassemblyData->connData,
 				                         currTime);
 				m_OnMessageReadyCallback(sideIndex, streamData, m_UserCookie);
@@ -367,7 +364,7 @@ namespace pcpp
 				// update the sequence for this side to include the new data that was seen
 				tcpReassemblyData->twoSides[sideIndex].sequence += tcpPayloadSize - newLength;
 
-                std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP payload flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
+                // std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP payload flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 
 				// send only the new data to the callback
 				if (m_OnMessageReadyCallback != nullptr)
@@ -390,6 +387,7 @@ namespace pcpp
 			// return - nothing else to do here
 			return status;
 		}
+
 		// if packet sequence is exactly as expected - this is the "good" case and the most common one
 		else if (sequence == tcpReassemblyData->twoSides[sideIndex].sequence)
 		{
@@ -422,7 +420,7 @@ namespace pcpp
 				tcpReassemblyData->twoSides[sideIndex].sequence++;
 
 			// send the data to the callback
-            std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP payload flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
+            // std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP payload flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 			if (m_OnMessageReadyCallback != nullptr)
 			{
 				TcpStreamData streamData(tcpLayer->getLayerPayload(), tcpPayloadSize, 0, tcpReassemblyData->connData,
@@ -707,6 +705,8 @@ namespace pcpp
 						dataWithMissingDataText.insert(dataWithMissingDataText.end(), curTcpFrag->data,
 						                               curTcpFrag->data + curTcpFrag->dataLength);
 
+						// TcpStreamData streamData(curTcpFrag->data, curTcpFrag->dataLength,
+						// tcpReassemblyData->connData);
 						TcpStreamData streamData(&dataWithMissingDataText[0], dataWithMissingDataText.size(),
 						                         missingDataLen, tcpReassemblyData->connData, curTcpFrag->timestamp);
 						m_OnMessageReadyCallback(sideIndex, streamData, m_UserCookie);
@@ -731,7 +731,7 @@ namespace pcpp
 
 	void TcpReassembly::closeConnection(uint32_t flowKey)
 	{
-        std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP conn close flowkey: " << flowKey << std::endl << std::endl;
+        // std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP conn close flowkey: " << flowKey << std::endl << std::endl;
 
 		closeConnectionInternal(flowKey, TcpReassembly::TcpReassemblyConnectionClosedManually);
 	}

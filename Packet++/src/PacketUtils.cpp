@@ -269,7 +269,7 @@ namespace pcpp
 		return pcpp::fnvHash(vec, 5);
 	}
 
-	uint32_t hash5Tuple(Packet* packet, TcpLayer* tcpLayer, bool const& directionUnique)
+    /*uint32_t hash5Tuple(Packet* packet, TcpLayer* tcpLayer, bool const& directionUnique)
 	{
 		if (!packet->isPacketOfType(IPv4) && !packet->isPacketOfType(IPv6))
 			return 0;
@@ -327,7 +327,7 @@ namespace pcpp
 		}
 
 		return pcpp::fnvHash(vec, 5);
-	}
+    }*/
 
 	uint32_t hash2Tuple(Packet* packet)
 	{

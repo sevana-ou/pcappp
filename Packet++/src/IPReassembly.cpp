@@ -315,7 +315,7 @@ namespace pcpp
 		{
 			PCPP_LOG_DEBUG("Data length problem");
 			status = MALFORMED_FRAGMENT;
-			return fragment;
+            return {fragment};
 		}
 		// create a hash from source IP, destination IP and IP/fragment ID
 		uint32_t hash = fragWrapper->hashPacket();
@@ -475,7 +475,7 @@ namespace pcpp
 				if (!ipLayer)
 				{
 					status = MALFORMED_FRAGMENT;
-					return nullptr;
+                    return {nullptr};
 				}
 
 				iphdr* iphdr = ipLayer->getIPv4Header();
@@ -489,7 +489,7 @@ namespace pcpp
 				if (!ipLayer)
 				{
 					status = MALFORMED_FRAGMENT;
-					return nullptr;
+                    return {nullptr};
 				}
 				tempPacket.getLayerOfType<IPv6Layer>()->getIPv6Header()->payloadLength =
 				    fragData->currentOffset + ipLayer->getHeaderLen();
