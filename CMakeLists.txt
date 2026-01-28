@@ -133,7 +133,7 @@ if(PCAPPP_LOG_LEVEL)
 endif()
 
 # Build options (Turn on Examples and Tests if it's the main project)
-option(PCAPPP_BUILD_PCAPPP "Build Pcap++ project. Turning this off will build only Common++ and Packet++" OFF)
+option(PCAPPP_BUILD_PCAPPP "Build Pcap++ project. Turning this off will build only Common++ and Packet++" ON)
 cmake_dependent_option(
   PCAPPP_BUILD_EXAMPLES
   "Build Examples"
