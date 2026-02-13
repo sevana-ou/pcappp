@@ -293,6 +293,7 @@ endif()
 
 if(PCAPPP_TARGET_COMPILER_CLANG OR PCAPPP_TARGET_COMPILER_GCC OR PCAPPP_TARGET_COMPILER_INTEL)
   add_compile_options(-Wall)
+  add_compile_options(-Wno-unused-function)
 endif()
 
 if(PCAPPP_BUILD_REPRODUCIBLE)
@@ -320,8 +321,8 @@ endif()
 if(MINGW)
   add_link_options(-static-libgcc -static-libstdc++)
   add_link_options(-static)
-  add_compile_options(-Wno-unused-function)
 endif()
+
 
 if(PCAPPP_TARGET_COMPILER_MSVC)
   # Disable VS warnings: Unknown pragma (4068), Zero-sized array in struct/union (4200), Possible loss of data (4244),
