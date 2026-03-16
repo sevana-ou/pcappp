@@ -9,6 +9,7 @@
 #include <list>
 #include <time.h>
 #include <functional>
+#include <climits>
 
 /// @file
 /// This is an implementation of TCP reassembly logic, which means reassembly of TCP messages spanning multiple TCP
@@ -87,6 +88,8 @@
 /// @brief The main namespace for the PcapPlusPlus lib
 namespace pcpp
 {
+	class TcpLayer;
+
     extern std::chrono::time_point<std::chrono::high_resolution_clock> timespecToTimePoint(const timespec& in);
 
 	/// @struct ConnectionData
@@ -369,6 +372,17 @@ namespace pcpp
 		/// @return A enum of `TcpReassembly::ReassemblyStatus`, indicating status of TCP reassembly
 		ReassemblyStatus reassemblePacket(RawPacket* tcpRawData);
 
+		/// Process a pre-extracted TCP layer with explicitly provided IP addresses and timestamp.
+		/// Use this overload when the TCP layer is not directly discoverable by packet parsing,
+		/// e.g. when dealing with ESP-encrypted traffic where the TCP layer has been manually decrypted.
+		/// @param[in] tcpLayer A pointer to the TCP layer to process
+		/// @param[in] srcIP Source IP address of the inner (decrypted) packet
+		/// @param[in] dstIP Destination IP address of the inner (decrypted) packet
+		/// @param[in] timestamp Packet timestamp
+		/// @return A enum of `TcpReassembly::ReassemblyStatus`, indicating status of TCP reassembly
+		ReassemblyStatus reassemblePacket(TcpLayer* tcpLayer, const IPAddress& srcIP, const IPAddress& dstIP,
+		                                  const timespec& timestamp);
+
 		/// Close a connection manually. If the connection doesn't exist or already closed an error log is printed. This
 		/// method will cause the TcpReassembly#OnTcpConnectionEnd to be invoked with a reason of
 		/// TcpReassembly#TcpReassemblyConnectionClosedManually
@@ -486,6 +500,10 @@ namespace pcpp
 		void closeConnectionInternal(uint32_t flowKey, ConnectionEndReason reason);
 
 		void insertIntoCleanupList(uint32_t flowKey);
+
+		ReassemblyStatus reassemblePacketInternal(TcpLayer* tcpLayer, const IPAddress& srcIP, const IPAddress& dstIP,
+		                                          uint32_t flowKey,
+		                                          const std::chrono::time_point<std::chrono::high_resolution_clock>& currTime);
 	};
 
 }  // namespace pcpp

@@ -48,6 +48,63 @@ namespace pcpp
 		return std::chrono::time_point<std::chrono::high_resolution_clock>(duration);
 	}
 
+	static uint32_t computeTcpFlowKey(const IPAddress& srcIP, const IPAddress& dstIP,
+	                                  uint16_t portSrcNetOrder, uint16_t portDstNetOrder)
+	{
+		ScalarBuffer<uint8_t> vec[5];
+		int srcPosition = 0;
+
+		uint16_t portSrc = portSrcNetOrder;
+		uint16_t portDst = portDstNetOrder;
+
+		if (portDst < portSrc)
+			srcPosition = 1;
+
+		vec[0 + srcPosition].buffer = reinterpret_cast<uint8_t*>(&portSrc);
+		vec[0 + srcPosition].len = 2;
+		vec[1 - srcPosition].buffer = reinterpret_cast<uint8_t*>(&portDst);
+		vec[1 - srcPosition].len = 2;
+
+		uint8_t proto = 6;  // IPPROTO_TCP
+
+		if (srcIP.isIPv4())
+		{
+			uint32_t srcIPInt = srcIP.getIPv4().toInt();
+			uint32_t dstIPInt = dstIP.getIPv4().toInt();
+
+			if (portSrc == portDst && dstIPInt < srcIPInt)
+				srcPosition = 1;
+
+			vec[2 + srcPosition].buffer = reinterpret_cast<uint8_t*>(&srcIPInt);
+			vec[2 + srcPosition].len = 4;
+			vec[3 - srcPosition].buffer = reinterpret_cast<uint8_t*>(&dstIPInt);
+			vec[3 - srcPosition].len = 4;
+			vec[4].buffer = &proto;
+			vec[4].len = 1;
+
+			return pcpp::fnvHash(vec, 5);
+		}
+		else
+		{
+			uint8_t srcIPBytes[16];
+			uint8_t dstIPBytes[16];
+			srcIP.getIPv6().copyTo(srcIPBytes);
+			dstIP.getIPv6().copyTo(dstIPBytes);
+
+			if (portSrc == portDst && memcmp(dstIPBytes, srcIPBytes, 16) < 0)
+				srcPosition = 1;
+
+			vec[2 + srcPosition].buffer = srcIPBytes;
+			vec[2 + srcPosition].len = 16;
+			vec[3 - srcPosition].buffer = dstIPBytes;
+			vec[3 - srcPosition].len = 16;
+			vec[4].buffer = &proto;
+			vec[4].len = 1;
+
+			return pcpp::fnvHash(vec, 5);
+		}
+	}
+
 	void ConnectionData::setStartTime(const std::chrono::time_point<std::chrono::high_resolution_clock>& startTimeValue)
 	{
 		startTime = timePointToTimeval(startTimeValue);
@@ -83,6 +140,38 @@ namespace pcpp
 
 	TcpReassembly::ReassemblyStatus TcpReassembly::reassemblePacket(Packet& tcpData)
 	{
+		IPAddress srcIP, dstIP;
+
+		if (tcpData.isPacketOfType(IP))
+		{
+			const IPLayer* ipLayer = tcpData.getLayerOfType<IPLayer>(true);  // lookup in reverse order
+			srcIP = ipLayer->getSrcIPAddress();
+			dstIP = ipLayer->getDstIPAddress();
+		}
+		else
+			return NonIpPacket;
+
+		TcpLayer* tcpLayer = tcpData.getLayerOfType<TcpLayer>(true);  // lookup in reverse order
+		if (tcpLayer == nullptr)
+			return NonTcpPacket;
+
+		if (tcpData.isPacketOfType(ICMP))
+		{
+			PCPP_LOG_DEBUG(
+			    "Packet is of type ICMP so TCP data is probably part of the ICMP message. Ignoring this packet");
+			return NonTcpPacket;
+		}
+
+		uint32_t flowKey = hash5Tuple(&tcpData);
+		auto currTime = timespecToTimePoint(tcpData.getRawPacket()->getPacketTimeStamp());
+
+		return reassemblePacketInternal(tcpLayer, srcIP, dstIP, flowKey, currTime);
+	}
+
+	TcpReassembly::ReassemblyStatus TcpReassembly::reassemblePacketInternal(
+	    TcpLayer* tcpLayer, const IPAddress& srcIP, const IPAddress& dstIP,
+	    uint32_t flowKey, const std::chrono::time_point<std::chrono::high_resolution_clock>& currTime)
+	{
 		// automatic cleanup
 		if (m_RemoveConnInfo == true)
 		{
@@ -91,35 +180,6 @@ namespace pcpp
 				purgeClosedConnections();
 				m_PurgeTimepoint = time(nullptr) + PURGE_FREQ_SECS;
 			}
-		}
-
-		// calculate packet's source and dest IP address
-		IPAddress srcIP, dstIP;
-
-		if (tcpData.isPacketOfType(IP))
-		{
-            const IPLayer* ipLayer = tcpData.getLayerOfType<IPLayer>(true); // It is changed in my version - reversed order here
-			srcIP = ipLayer->getSrcIPAddress();
-			dstIP = ipLayer->getDstIPAddress();
-		}
-		else
-			return NonIpPacket;
-
-		// Ignore non-TCP packets
-		TcpLayer* tcpLayer = tcpData.getLayerOfType<TcpLayer>(true);  // lookup in reverse order
-		if (tcpLayer == nullptr)
-		{
-			return NonTcpPacket;
-		}
-
-		// Ignore the packet if it's an ICMP packet that has a TCP layer
-		// Several ICMP messages (like "destination unreachable") have TCP data as part of the ICMP message.
-		// This is not real TCP data and packet can be ignored
-		if (tcpData.isPacketOfType(ICMP))
-		{
-			PCPP_LOG_DEBUG(
-			    "Packet is of type ICMP so TCP data is probably part of the ICMP message. Ignoring this packet");
-			return NonTcpPacket;
 		}
 
 		ReassemblyStatus status = TcpMessageHandled;
@@ -132,22 +192,11 @@ namespace pcpp
 		bool isRst = (tcpLayer->getTcpHeader()->rstFlag == 1);
 		bool isFinOrRst = isFin || isRst;
 
-        // calculate flow key for this packet
-        uint32_t flowKey = hash5Tuple(&tcpData);
-
 		// ignore ACK packets or TCP packets with no payload (except for SYN, FIN or RST packets which we'll later need)
 		if (tcpPayloadSize == 0 && tcpLayer->getTcpHeader()->synFlag == 0 && !isFinOrRst)
-		{
-            // std::cout << __PRETTY_FUNCTION__ << std::endl << " TCP ignore flowkey: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 			return Ignore_PacketWithNoData;
-		}
 
-        // std::cout << __PRETTY_FUNCTION__ << std::endl << "TCP fragment flow key: " << flowKey << ", length: " << tcpPayloadSize << std::endl << std::endl;
 		TcpReassemblyData* tcpReassemblyData = nullptr;
-
-
-		// time stamp for this packet
-		auto currTime = timespecToTimePoint(tcpData.getRawPacket()->getPacketTimeStamp());
 
 		// find the connection in the connection map
 		auto iter = m_ConnectionList.find(flowKey);
@@ -500,6 +549,19 @@ namespace pcpp
 	{
 		Packet parsedPacket(tcpRawData, false);
 		return reassemblePacket(parsedPacket);
+	}
+
+	TcpReassembly::ReassemblyStatus TcpReassembly::reassemblePacket(TcpLayer* tcpLayer, const IPAddress& srcIP,
+	                                                                const IPAddress& dstIP, const timespec& timestamp)
+	{
+		if (tcpLayer == nullptr)
+			return NonTcpPacket;
+
+		uint32_t flowKey = computeTcpFlowKey(srcIP, dstIP,
+		    tcpLayer->getTcpHeader()->portSrc, tcpLayer->getTcpHeader()->portDst);
+		auto currTime = timespecToTimePoint(timestamp);
+
+		return reassemblePacketInternal(tcpLayer, srcIP, dstIP, flowKey, currTime);
 	}
 
 	static std::string prepareMissingDataMessage(uint32_t missingDataLen)
